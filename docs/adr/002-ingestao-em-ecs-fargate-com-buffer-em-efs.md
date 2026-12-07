@@ -92,7 +92,7 @@ Premissas: camada raw no S3 Standard, um arquivo comprimido de 300 KB por minuto
 - Armazenamento: 3 meses x 13,4 GB = 40,2 GB x US$ 0,023 = US$ 0,92
 - **Total: US$ 1,16 por mês, com 3 meses de dados**
 
-O cálculo considera 3 meses de dados. A retenção da camada raw ainda não foi definida: sem expurgo, o armazenamento cresce US$ 0,31 a cada mês. Preços obtidos de fontes de terceiros.
+Os dados raw são mantidos e passam para uma classe de armazenamento mais fria após cerca de 90 dias, para reduzir o custo sem perder o histórico. O backfill de dados mais antigos é um processo manual até que automatizá-lo compense, o que não é esperado. O cálculo considera os 3 meses em S3 Standard; o custo dos dados mais antigos não está incluído, pois a classe ainda não foi escolhida. Preços obtidos de fontes de terceiros.
 
 ### Cálculo do custo do CloudWatch Logs
 

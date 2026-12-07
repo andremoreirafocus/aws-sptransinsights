@@ -92,7 +92,7 @@ Assumptions: raw layer on S3 Standard, one compressed file of 300 KB per minute,
 - Storage: 3 months x 13.4 GB = 40.2 GB x US$ 0.023 = US$ 0.92
 - **Total: US$ 1.16 a month, with 3 months of data**
 
-The calculation considers 3 months of data. Retention of the raw layer has not been defined: without expiry, storage grows by US$ 0.31 every month. Prices come from third-party sources.
+Raw data is kept and moves to a colder storage class after about 90 days, to lower cost without losing the history. Backfill of older data is a manual process until automating it pays off, which is not expected. The calculation considers the 3 months in S3 Standard; the cost of older data is not included, as the class has not been chosen. Prices come from third-party sources.
 
 ### CloudWatch Logs cost calculation
 
