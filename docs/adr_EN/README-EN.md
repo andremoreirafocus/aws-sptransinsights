@@ -16,5 +16,8 @@ The goal is not to justify choices after the fact, but to record the reasoning a
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [ADR-001](./001-aws-as-platform-and-terraform-EN.md) | AWS as the platform and Terraform for infrastructure as code | Accepted |
-| [ADR-002](./002-ingest-service-on-ecs-fargate-with-buffer-on-efs-EN.md) | Ingest service on ECS Fargate with buffer on EFS | Accepted |
+| [ADR-001](./001-aws-as-platform-and-terraform-EN.md) | AWS as the platform and Terraform for infrastructure as code | Proposed |
+| [ADR-002](./002-ingest-service-on-ecs-fargate-with-buffer-on-efs-EN.md) | Ingest service on ECS Fargate with buffer on EFS | Proposed |
+| [ADR-003](./003-continuous-stateless-pipelines-choreography-and-processing-EN.md) | Continuous stateless pipelines choreography and processing | Proposed |
+| [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md) | Stateful pipeline `refinedfinishedtrips` on ECS with SQS as input and output | Proposed |
+| [ADR-005](./005-gtfs-ingest-and-processing-EN.md) | GTFS ingest and processing pipelines | Proposed |

@@ -30,11 +30,11 @@ Para implementar a solução foram adotados os componentes:
 - Loki: backend de agregação e consulta de logs estruturados, responsável por indexar streams de logs por labels e disponibilizar consultas LogQL para monitoramento operacional. [Mais informações de Observabilidade](./observability/README.md).
 - Promtail: agente de coleta e envio de logs dos containers Docker para o Loki, realizando descoberta via Docker socket e etapas de parsing para logs JSON. [Mais informações de Observabilidade](./observability/README.md).
 - Grafana: camada de visualização da observabilidade, com datasource Loki e dashboards provisionados para análise de execução, falhas, warnings e métricas operacionais. [Mais informações de Observabilidade](./observability/README.md).
-- Amazon SQS e SNS: utilizados para orquestrar os pipelines, substituindo os Airflow Datasets e a tabela de solicitações de processamento. Cada consumidor tem sua própria fila FIFO, e o SNS é usado apenas quando uma mensagem tem mais de um consumidor. Os pipelines foram projetados para serem desacoplados do orquestrador, portanto wrappers finas leem a mensagem e invocam a lógica de negócio por injeção de dependências.
-- AWS Step Functions e Amazon EventBridge Scheduler: utilizados apenas no pipeline `gtfs`. O Step Functions executa suas etapas dependentes com retentativas por etapa e histórico de execuções, e o EventBridge Scheduler o inicia diariamente.
+- Amazon SQS e SNS: utilizados para conectar os pipelines contínuos por eventos, substituindo os Airflow Datasets e a tabela de solicitações de processamento. Cada consumidor tem sua própria fila FIFO, e o SNS é usado apenas quando uma mensagem tem mais de um consumidor. Os pipelines foram projetados para serem desacoplados do orquestrador, portanto wrappers finas leem a mensagem e invocam a lógica de negócio por injeção de dependências.
+- AWS Step Functions e Amazon EventBridge Scheduler: utilizados apenas nos pipelines `gtfs` e `refinedsynctripdetails`. O Step Functions executa suas etapas dependentes com retentativas por etapa e histórico de execuções, e o EventBridge Scheduler o inicia diariamente.
 O ambiente de desenvolvimento se encontra na pasta [dags-dev](./dags-dev/README.md)
 Detalhes sobre as DAGs:
-    - [DAG gtfs](./dags-dev/gtfs/README.md): processo composto de 3 etapas principais, com checagem de qualidade ao longo do fluxo, geração de um relatório consolidado por execução e publicação de uma mensagem em uma fila SQS ao final de uma execução bem sucedida para disparar a sincronização downstream para a camada refined. É iniciado diariamente pelo EventBridge Scheduler e suas etapas são executadas pelo Step Functions.   
+    - [DAG gtfs](./dags-dev/gtfs/README.md): processo composto de 3 etapas principais, com checagem de qualidade ao longo do fluxo, geração de um relatório consolidado por execução e sincronização downstream para a camada refined ao final de uma execução bem sucedida. É iniciado diariamente pelo EventBridge Scheduler e suas etapas são executadas pelo Step Functions.   
         - extração e carga de arquivos: extrai os dados GTFS da SPTrans, valida os arquivos e salva na camada raw, gerando diagnóstico consolidado em caso de falha.
         - transformação: converte as tabelas base do GTFS para Parquet, aplica checagem de qualidade (Great Expectations quando configurado), usa staging antes da promoção para o caminho final e quarentena em caso de falha.
         - enrichment: cria a tabela `trip_details` em staging, valida sua qualidade e promove ou quarentena o artefato conforme o resultado.
@@ -46,10 +46,10 @@ Detalhes sobre as DAGs:
     - [DAG refinedfinishedtrips](./dags-dev/refinedfinishedtrips/README.md): processo de transformação para criação das viagens finalizadas na camada refined a partir dos dados enriquecidos da camada trusted, com checagens de qualidade sobre posições, extração e persistência, além de geração de relatório consolidado.
         - Este pipeline executa como uma task stateful no Amazon ECS, para acabar com a releitura constante dos mesmos dados históricos. É disparado por sua fila SQS, inscrita no tópico SNS do `transformlivedata`, e envia uma mensagem para a fila do `refinedtripfacts` quando conclui com sucesso.
     - [DAG refinedtripfacts](./dags-dev/refinedtripfacts/README.md): processo de construção da tabela fato analítica `refined.trip_facts` a partir das viagens finalizadas produzidas pelo `refinedfinishedtrips`, derivando atributos analíticos para suporte a métricas operacionais avançadas em Metabase. Disparada por sua fila SQS, que recebe a mensagem `finished_trips_ready` do `refinedfinishedtrips`.
-    - [DAG refinedsynctripdetails](./dags-dev/refinedsynctripdetails/README.md): processo de carga dos detalhes de viagens canônicos da camada trusted para a camada refined, com adaptação leve para consumo da camada de visualização, especialmente em linhas circulares. Esta DAG é iniciada assim que o `gtfs` é finalizado com sucesso, disparada por sua fila SQS.
+    - [DAG refinedsynctripdetails](./dags-dev/refinedsynctripdetails/README.md): processo de carga dos detalhes de viagens canônicos da camada trusted para a camada refined, com adaptação leve para consumo da camada de visualização, especialmente em linhas circulares. Executa como uma etapa do workflow do `gtfs` no Step Functions, assim que as etapas anteriores têm sucesso.
     - [DAG updatelatestpositions](./dags-dev/updatelatestpositions/README.md): processo de transformação para criação dos dados de última posição de cada ônibus na camada refined a partir dos dados da camada trusted. É disparado por sua fila SQS, inscrita no tópico SNS do `transformlivedata`, o que maximiza o freshness da tabela `refined.latest_positions`, que passa a ser atualizada logo após a publicação bem sucedida dos dados transformados.
 
-### Orquestração por eventos com SQS e SNS
+### Coreografia orientada a eventos com SQS e SNS
 O diagrama abaixo complementa a descrição dos pipelines mostrando como as mensagens circulam entre eles.
 
 ```mermaid
@@ -60,14 +60,14 @@ flowchart LR
     S --> Q3[SQS FIFO] --> U[updatelatestpositions]
     F --> Q4[SQS FIFO: finished_trips_ready] --> TF[refinedtripfacts]
     ES[EventBridge Scheduler: diário] --> G[gtfs no Step Functions]
-    G --> Q5[SQS FIFO: trip_details_ready] --> SY[refinedsynctripdetails]
+    G --> SY[refinedsynctripdetails]
 ```
 
 - `extractloadlivedata` envia uma mensagem por arquivo raw para a fila do `transformlivedata`
 - `transformlivedata` publica `transformed_positions_ready` em um tópico SNS, que alimenta as filas do `refinedfinishedtrips` e do `updatelatestpositions`
 - `refinedfinishedtrips` envia `finished_trips_ready` para a fila do `refinedtripfacts`
 - O EventBridge Scheduler inicia o `gtfs` diariamente, e o Step Functions executa suas etapas
-- `gtfs` envia `trip_details_ready` para a fila do `refinedsynctripdetails`
+- Quando as etapas do `gtfs` têm sucesso, o mesmo workflow executa o `refinedsynctripdetails`
 - Uma mensagem permanece na fila até ser processada com sucesso. Após falhas demais, ela vai para uma dead-letter queue
 
 ### Retenção de logs
