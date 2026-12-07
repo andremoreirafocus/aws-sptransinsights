@@ -1,0 +1,31 @@
+{
+    "transformlivedata_general": {
+        "storage": {
+            "raw_bucket": "raw",
+            "trusted_bucket": "trusted",
+            "quarantined_bucket": "quarantined",
+            "metadata_bucket": "metadata",
+            "app_folder": "sptrans",
+            "gtfs_folder": "gtfs",
+            "quality_report_folder": "quality-reports"
+        },
+        "tables": {
+            "positions_table_name": "positions",
+            "trip_details_table_name": "trip_details",
+            "raw_events_table_name": "to_be_processed.raw"
+        },
+        "compression": {
+            "raw_data_compression": true,
+            "raw_data_compression_extension": ".zst"
+        },
+        "data_validations": {
+            "json_validation": {
+                "schemas": ["raw_data_json_schema"]
+            },
+            "expectations_validation": {
+                "expectations_suites": 
+                ["data_expectations"]
+            }
+        }
+    }
+}

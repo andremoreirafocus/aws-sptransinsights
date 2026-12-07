@@ -1,0 +1,31 @@
+{
+  "refinedfinishedtrips_general": {
+    "analysis": {
+      "hours_window": 3
+    },
+    "storage": {
+      "app_folder": "sptrans",
+      "trusted_bucket": "trusted",
+      "metadata_bucket": "metadata",
+      "quality_report_folder": "quality-reports"
+    },
+    "tables": {
+      "positions_table_name": "positions",
+      "finished_trips_table_name": "refined.finished_trips"
+    },
+    "quality": {
+      "freshness_warn_staleness_minutes": 10,
+      "freshness_fail_staleness_minutes": 10800,
+      "gaps_warn_gap_minutes": 5,
+      "gaps_fail_gap_minutes": 15,
+      "gaps_recent_window_minutes": 60,
+      "trips_effective_window_threshold_minutes": 60,
+      "trips_min_trips_threshold": 5,
+      "vehicle_line_processing_failure_rate_threshold": 0.05
+    },
+    "trip_detection": {
+      "stop_proximity_threshold_meters": 100
+    }
+  }
+}
+

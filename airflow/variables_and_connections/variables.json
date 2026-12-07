@@ -1,0 +1,20 @@
+{
+    "orchestratetransform_general": {
+        "orchestration": {
+            "target_dag": "transformlivedata-v10",
+            "wait_time_seconds": 15
+        },
+        "tables": {
+            "raw_events_table_name": "to_be_processed.raw"
+        }
+    },
+    "refinedsynctripdetails_general": {
+        "storage": {
+            "trusted_bucket": "trusted",
+            "gtfs_folder": "gtfs"
+        },
+        "tables": {
+            "trip_details_table_name": "refined.trip_details"
+        }
+    }
+}

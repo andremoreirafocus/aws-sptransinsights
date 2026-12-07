@@ -1,0 +1,262 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  minio:
+    image:  quay.io/minio/minio:${MINIO_VERSION}
+    container_name: minio
+    logging: *default-logging
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_storage:/data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_NOTIFY_KAFKA_ENABLE_EventKafka: "on"
+      MINIO_NOTIFY_KAFKA_TOPIC_EventKafka: "sink-products"
+      MINIO_NOTIFY_KAFKA_QUEUE_LIMIT_EventKafka: "10000"
+      MINIO_NOTIFY_KAFKA_TLS_EventKafka: "off"
+    command: server --console-address ":9001" /data
+    networks:
+       rede_fia:  
+
+  airflow_webserver:
+    image: apache/airflow:2.11.2-python3.11
+    container_name: airflow_webserver
+    logging: *default-logging
+    restart: always
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@airflow_postgres/airflow
+      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY}'
+      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY}'
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+      AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth'
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/requirements.txt:/requirements.txt
+      - ./airflow/variables_and_connections:/opt/airflow/variables_and_connections
+      - airflow_logs:/opt/airflow/logs
+    ports:
+      - "8080:8080"
+    depends_on:
+      - airflow_postgres
+    networks: 
+      - rede_fia  
+    command: >
+      bash -c "pip install -r /requirements.txt && airflow db init && airflow webserver"
+
+  airflow_scheduler:
+    image: apache/airflow:2.11.2-python3.11
+    restart: always
+    container_name: airflow_scheduler
+    logging: *default-logging
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@airflow_postgres/airflow
+      AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY}'
+      AIRFLOW__WEBSERVER__SECRET_KEY: '${AIRFLOW_SECRET_KEY}'
+      AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: '300'
+      AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: '120'
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/requirements.txt:/requirements.txt
+      - ./airflow/variables_and_connections:/opt/airflow/variables_and_connections
+      - airflow_logs:/opt/airflow/logs
+    depends_on:
+      - airflow_postgres
+    networks:
+      - rede_fia
+    command: >
+      bash -c "pip install -r /requirements.txt && airflow scheduler"
+
+  airflow_postgres:
+    image: postgres:13
+    container_name: airflow_postgres
+    logging: *default-logging
+    environment:
+      - POSTGRES_USER=${AIRFLOW_DB_USER}
+      - POSTGRES_PASSWORD=${AIRFLOW_DB_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    networks:
+      - rede_fia
+
+  postgres:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile
+    container_name: postgres
+    logging: *default-logging
+    ports:
+      - 5532:5432
+    environment:
+      - POSTGRES_USER=${POSTGRES_DB_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    command: postgres -c shared_preload_libraries='pg_partman_bgw'
+    networks:
+      - rede_fia
+
+  extractloadlivedata:
+    build:
+      context: extractloadlivedata
+      dockerfile: Dockerfile
+    container_name: extractloadlivedata
+    logging: *default-logging
+    depends_on:
+      - minio
+    env_file:
+      - ./extractloadlivedata/.env
+    environment:
+      TOKEN: ${EXTRACTLOADLIVEDATA_TOKEN}
+      ACCESS_KEY: ${MINIO_PLATFORM_ACCESS_KEY}
+      SECRET_KEY: ${MINIO_PLATFORM_SECRET_KEY}
+      DB_USER: ${EXTRACTLOADLIVEDATA_DB_USER}
+      DB_PASSWORD: ${EXTRACTLOADLIVEDATA_DB_PASSWORD}
+      AIRFLOW_USER: ${EXTRACTLOADLIVEDATA_AIRFLOW_USER}
+      AIRFLOW_PASSWORD: ${EXTRACTLOADLIVEDATA_AIRFLOW_PASSWORD}
+      MINIO_ENDPOINT: minio:9000
+      AIRFLOW_WEBSERVER: airflow_webserver
+      DB_HOST: airflow_postgres
+      INGEST_BUFFER_PATH: /app/data/staging
+      INVOKATIONS_CACHE_DIR: /app/data/.diskcache_pending_invocations
+      PROCESSING_REQUESTS_CACHE_DIR: /app/data/.diskcache_pending_processing_requests
+    volumes:
+      - ./ingest_buffer:/app/data/staging
+      - ./.diskcache_pending_invocations:/app/data/.diskcache_pending_invocations
+      - ./.diskcache_pending_processing_requests:/app/data/.diskcache_pending_processing_requests
+    networks:
+      - rede_fia
+    restart: always
+
+  jupyter:
+    build: 
+      context: jupyter
+      dockerfile: Dockerfile    
+    container_name: jupyter_exploration
+    logging: *default-logging
+    ports:
+      - "8888:8888"
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN}
+    volumes:
+      - ./jupyter/notebooks:/home/jovyan/work
+    networks:
+      - rede_fia
+
+  loki:
+    image: grafana/loki:2.9.8
+    container_name: loki
+    logging: *default-logging
+    command: -config.file=/etc/loki/local-config.yml
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/local-config.yml:ro
+      - ./observability/loki/rules:/loki/rules:ro
+      - loki_data:/loki
+    networks:
+      - rede_fia
+    restart: always
+
+  promtail:
+    image: grafana/promtail:2.9.8
+    container_name: promtail
+    logging: *default-logging
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    volumes:
+      - ./observability/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail_positions:/tmp
+      - airflow_logs:/opt/airflow/logs:ro
+    networks:
+      - rede_fia
+    restart: always
+
+  grafana:
+    image: grafana/grafana:11.1.4
+    container_name: grafana
+    logging: *default-logging
+    depends_on:
+      - loki
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    networks:
+      - rede_fia
+    restart: always
+
+  alertmanager:
+    build:
+      context: ./observability/alertmanager
+      dockerfile: Dockerfile
+    container_name: alertmanager
+    logging: *default-logging
+    environment:
+      ALERTMANAGER_SMTP_HOST: ${ALERTMANAGER_SMTP_HOST}
+      ALERTMANAGER_SMTP_PORT: ${ALERTMANAGER_SMTP_PORT}
+      ALERTMANAGER_SMTP_USER: ${ALERTMANAGER_SMTP_USER}
+      ALERTMANAGER_SMTP_PASSWORD: ${ALERTMANAGER_SMTP_PASSWORD}
+      ALERTMANAGER_SMTP_USE_TLS: ${ALERTMANAGER_SMTP_USE_TLS}
+      ALERTMANAGER_EMAIL_FROM: ${ALERTMANAGER_EMAIL_FROM}
+      ALERTMANAGER_EMAIL_TO: ${ALERTMANAGER_EMAIL_TO}
+    ports:
+      - "9093:9093"
+    networks:
+      - rede_fia
+    restart: always
+
+  metabase:
+    image: metabase/metabase:v0.52.9
+    container_name: metabase
+    logging: *default-logging
+    ports:
+      - "${METABASE_PORT:-3001}:3000"
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: 5432
+      MB_DB_DBNAME: ${METABASE_DB_NAME}
+      MB_DB_USER: ${METABASE_INTERNAL_USER}
+      MB_DB_PASS: ${METABASE_INTERNAL_PASSWORD}
+    depends_on:
+      - postgres
+    networks:
+      - rede_fia
+    restart: always
+
+networks:
+  rede_fia:
+    driver: bridge
+
+volumes:
+  minio_storage: {}
+  postgres_data: {}
+  airflow_db_data: {}
+  airflow_logs: {}
+  ingest_buffer: {}
+  diskcache_pending_invocations: {}
+  diskcache_pending_processing_requests: {}
+  alertservice_data: {}
+  loki_data: {}
+  promtail_positions: {}
+  grafana_data: {}

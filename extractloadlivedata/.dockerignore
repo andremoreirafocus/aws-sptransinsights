@@ -1,0 +1,11 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+.venv
+venv
+env
+*.log
+livedatafiles/*
+.env
+.env-docker

@@ -1,0 +1,38 @@
+{
+    "minio_conn": {
+        "conn_type": "s3",
+        "host": "minio",
+        "port": "9000",
+        "login": "******",
+        "password": "******",
+        "description": "Object storage used long duration retention"
+    },
+    "gtfs_conn": {
+        "conn_type": "http",
+        "host": "www.sptrans.com.br",
+        "schema": "/umbraco/Surface/PerfilDesenvolvedor/BaixarGTFS",
+        "login": "******",
+        "password": "******",
+        "description": "Used to download GTFS files to support SPTrans analysis and insights"
+    },
+    "postgres_conn": {
+        "conn_type": "postgres",
+        "host": "postgres",
+        "port": 5432,
+        "schema": "sptrans_insights",
+        "login": "******",
+        "password": "******",
+        "extra": "{\"sslmode\": \"prefer\"}",
+        "description": "Used to connect to the data warehouse"
+    },
+    "airflow_postgres_conn": {
+        "conn_type": "postgres",
+        "host": "airflow_postgres",
+        "port": 5432,
+        "schema": "sptrans_insights",
+        "login": "******",
+        "password": "******",
+        "extra": "{\"sslmode\": \"prefer\"}",
+        "description": "Used to connect to the Airflow metadata DB"
+    }    
+}

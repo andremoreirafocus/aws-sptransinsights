@@ -1,0 +1,7 @@
+requests==2.32.5
+psycopg2-binary==2.9.11
+apache-airflow-providers-jdbc==4.3.1
+minio==7.2.20
+duckdb==1.5.2
+zstandard==0.25.0
+great-expectations==0.18.14
