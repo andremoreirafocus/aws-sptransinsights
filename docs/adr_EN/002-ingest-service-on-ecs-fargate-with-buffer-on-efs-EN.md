@@ -1,7 +1,7 @@
 # ADR-002: Ingest service on ECS Fargate with buffer on EFS
 
 **Date:** 2026-12-07  
-**Status:** Accepted
+**Status:** Proposed
 
 ## Context
 

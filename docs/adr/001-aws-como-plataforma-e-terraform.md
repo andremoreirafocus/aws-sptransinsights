@@ -1,7 +1,7 @@
 # ADR-001: AWS como plataforma e Terraform para infraestrutura como código
 
 **Data:** 2026-12-07  
-**Status:** Aceito
+**Status:** Proposto
 
 ## Contexto
 

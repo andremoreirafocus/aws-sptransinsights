@@ -1,7 +1,7 @@
 # ADR-002: Serviço de ingestão em ECS Fargate com buffer em EFS
 
 **Data:** 2026-12-07  
-**Status:** Aceito
+**Status:** Proposto
 
 ## Contexto
 
