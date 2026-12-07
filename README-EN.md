@@ -1,4 +1,4 @@
-> **Notice:** this file still reflects the legacy solution and will be rewritten or updated as decisions are made or implementations are completed.
+> **Document Under revision/construction**
 
 This project provides its users with visualizations of the current positions of all buses tracked by SPTrans and presents information about the trips completed in the last few hours.
 
@@ -13,7 +13,7 @@ The solution adopts a monorepo structure and is composed of several subprojects.
 
 ## Architecture
 
-The project’s main design decisions, chosen technologies, rejected alternatives, and accepted tradeoffs are documented as Architecture Decision Records in `docs/adr_EN/`. The ADRs cover topics ranging from the choice of Medallion Architecture and DuckDB as the transformation engine to the durable PostgreSQL queue design, the multi-layer data quality framework, and the pipeline promotion workflow.
+The project’s main design decisions, chosen technologies, rejected alternatives, and accepted tradeoffs are to be documented as Architecture Decision Records in `docs/adr_EN/`. The ADRs cover topics ranging from the choice of Medallion Architecture and DuckDB as the transformation engine to the durable queue usage, the multi-layer data quality framework, and the pipeline promotion workflow.
 
 The platform adopts structured observability, generating direct gains in end-to-end traceability across components and pipelines, reduced failure diagnosis time, and stronger operational reliability through continuous service health monitoring. This approach delivers execution traceability across multiple pipelines through metrics instrumentation, with correlation via `correlation_id` based on ingest date/time (processed data) and `execution_id` (execution). The result is end-to-end auditability and consistent operational monitoring with data-lineage visibility.
 
@@ -22,8 +22,8 @@ The platform adopts structured observability, generating direct gains in end-to-
 
 The following components were adopted to implement the solution:
 - Docker and Docker Compose: used to package and run the solution components in containers, and to orchestrate local environment startup with services such as Airflow, PostgreSQL, MinIO, Jupyter, `extractloadlivedata`, Loki, Promtail, and Grafana, reducing manual setup effort and increasing environment reproducibility.
-- [extractloadlivedata](./extractloadlivedata/README-EN.md): microservice that extracts data from the SPTrans API at regular intervals, initially every 2 minutes, while allowing this interval to be reduced, which would not be feasible with an Airflow job because execution delays would compromise interval precision. It saves data first to a local volume and then to the raw layer implemented with MinIO.
-- MinIO: used to implement the raw layer for storing raw data extracted from the SPTrans API and GTFS data, and also the trusted layer for transformed data with quality checks applied.
+- [extractloadlivedata](./extractloadlivedata/README-EN.md): microservice that extracts data from the SPTrans API every 1 minute, running on Amazon ECS Fargate. It owns its schedule, which keeps the interval precise. It saves data first to a persistent buffer on Amazon EFS, then to the raw layer in Amazon S3, and sends a processing request to Amazon SQS. Deployments must not lose snapshots, and only one extractor is active at a time.
+- MinIO: used to implement the raw layer for storing raw data extracted from the SPTrans API and GTFS data, and also the trusted layer for transformed data with quality checks applied. Raw bus positions move to Amazon S3.
 - DuckDB: used in transformation processes to run SQL queries directly on Parquet tables stored in the trusted layer implemented through MinIO, with excellent performance and without requiring SQL engines such as Presto, therefore reducing infrastructure complexity. It is also used for exploratory analysis through Jupyter.
 - [Jupyter](./jupyter/README-EN.md): used to create notebooks for exploratory data analysis over the trusted layer stored in object storage.
 - PostgreSQL: used to store the refined layer, enabling low-latency queries for the visualization layer.
@@ -31,38 +31,48 @@ The following components were adopted to implement the solution:
 - Loki: structured-log aggregation and query backend, responsible for indexing log streams by labels and enabling LogQL queries for operational monitoring. [More observability information](./observability/README-EN.md).
 - Promtail: log collection and shipping agent that gathers Docker container logs and forwards them to Loki, including parsing stages for structured JSON logs. [More observability information](./observability/README-EN.md).
 - Grafana: observability visualization layer, with Loki datasource and provisioned dashboards for execution analysis, failures, warnings, and operational metrics. [More observability information](./observability/README-EN.md).
-- [Airflow](./airflow/README-EN.md): used for orchestration of recurring pipeline processes through multiple DAGs using exclusively Python Operator. DAGs act as thin orchestration wrappers that invoke business logic through dependency injection, without using Airflow-native hooks or operators. This keeps all pipeline logic executable in plain Python, decoupled from the orchestrator and portable to other event-driven runtimes. The production environment for this module is in the `airflow` folder.
+- Amazon SQS and SNS: used to orchestrate the pipelines, replacing Airflow Datasets and the processing-request table. Each consumer has its own FIFO queue, and SNS is used only where a message has more than one consumer. The pipelines were designed to be decoupled from the orchestrator, so thin wrappers read the message and invoke the business logic through dependency injection.
+- AWS Step Functions and Amazon EventBridge Scheduler: used only for the `gtfs` pipeline. Step Functions runs its dependent steps with per-step retries and run history, and EventBridge Scheduler starts it daily.
 
 The development environment is located in [dags-dev](./dags-dev/README-EN.md).
 
 Details about the DAGs:
-- [DAG gtfs](./dags-dev/gtfs/README-EN.md): process composed of three main stages, with quality checks throughout the flow, generation of one consolidated report per execution, and publication of an Airflow Dataset at the end of a successful execution to trigger downstream synchronization into the refined layer.
+- [DAG gtfs](./dags-dev/gtfs/README-EN.md): process composed of three main stages, with quality checks throughout the flow, generation of one consolidated report per execution, and publication of a message to an SQS queue at the end of a successful execution to trigger downstream synchronization into the refined layer. It is started daily by EventBridge Scheduler and its steps are run by Step Functions.
   - extract and load files: extracts GTFS data from SPTrans, validates the files, and saves them to the raw layer, generating consolidated diagnostics in case of failure
   - transformation: converts base GTFS tables to Parquet, applies quality checks with Great Expectations when configured, uses staging before promotion to the final path, and quarantines artifacts on failure
   - enrichment: creates the `trip_details` table in staging, validates its quality, and either promotes or quarantines the artifact based on the result
-- [DAG transformlivedata](./dags-dev/transformlivedata/README-EN.md): transforms raw position data from the raw layer into enriched and trusted data in the trusted layer, with quarantine of invalid records and generation of a consolidated quality report.
+- [DAG transformlivedata](./dags-dev/transformlivedata/README-EN.md): transforms raw position data from the raw layer into enriched and trusted data in the trusted layer, with quarantine of invalid records and generation of a consolidated quality report. It is triggered by its SQS queue, fed by `extractloadlivedata`, and publishes to an SNS topic when it succeeds.
   - main configurable artifacts:
   - JSON Schema for structural validation of raw data
   - Great Expectations suite for post-transformation validation
 - [DAG orchestratetransform](./dags-dev/orchestratetransform/README-EN.md): identifies bus position data pending processing and triggers the transformation DAG.
 - [DAG refinedfinishedtrips](./dags-dev/refinedfinishedtrips/README-EN.md): transforms trusted enriched data into completed trips in the refined layer, with quality checks over positions, extraction, and persistence, plus consolidated reporting.
-  - Since version 6 of this pipeline, the Airflow DAG no longer depends on a cron schedule and is instead triggered by an Airflow Dataset emitted by the `transformlivedata` pipeline. This maximizes freshness of the completed trips calculated in the refined layer, updating them immediately after successful publication of transformed data, and simplifies maintenance by removing coupling between upstream and downstream cron schedules.
-- [DAG refinedtripfacts](./dags-dev/refinedtripfacts/README-EN.md): builds the analytical fact table `refined.trip_facts` from the finished trips produced by `refinedfinishedtrips`, deriving analytical attributes to support advanced operational metrics in Metabase. Triggered by the `finished_trips_ready` Dataset emitted by `refinedfinishedtrips`.
-- [DAG refinedsynctripdetails](./dags-dev/refinedsynctripdetails/README-EN.md): loads canonical trip details from the trusted layer into the refined layer, with light adaptation for the visualization layer, especially for circular routes. This DAG starts as soon as `gtfs` finishes successfully through Airflow Datasets.
-- [DAG updatelatestpositions](./dags-dev/updatelatestpositions/README-EN.md): transforms trusted data into latest-position data for each bus in the refined layer. Since version 4 of this pipeline, the Airflow DAG no longer depends on a cron schedule and is instead triggered by an Airflow Dataset emitted by `transformlivedata`, maximizing freshness of `refined.latest_positions`, which is updated immediately after successful publication of transformed data, and simplifying maintenance by removing coupling between upstream and downstream cron schedules.
+  - This pipeline runs as a stateful Amazon ECS task, to stop the constant reread of the same historic data. It is triggered by its SQS queue, subscribed to the SNS topic of `transformlivedata`, and sends a message to the queue of `refinedtripfacts` when it succeeds.
+- [DAG refinedtripfacts](./dags-dev/refinedtripfacts/README-EN.md): builds the analytical fact table `refined.trip_facts` from the finished trips produced by `refinedfinishedtrips`, deriving analytical attributes to support advanced operational metrics in Metabase. Triggered by its SQS queue, which receives the `finished_trips_ready` message from `refinedfinishedtrips`.
+- [DAG refinedsynctripdetails](./dags-dev/refinedsynctripdetails/README-EN.md): loads canonical trip details from the trusted layer into the refined layer, with light adaptation for the visualization layer, especially for circular routes. This DAG starts as soon as `gtfs` finishes successfully, triggered by its SQS queue.
+- [DAG updatelatestpositions](./dags-dev/updatelatestpositions/README-EN.md): transforms trusted data into latest-position data for each bus in the refined layer. It is triggered by its SQS queue, subscribed to the SNS topic of `transformlivedata`, maximizing freshness of `refined.latest_positions`, which is updated immediately after successful publication of transformed data.
 
-### Event-driven orchestration in Airflow
+### Event-driven orchestration with SQS and SNS
 
-The diagram below complements the DAG descriptions by showing the event-driven orchestration currently implemented in Airflow through Datasets.
+The diagram below complements the pipeline descriptions by showing how messages move between them.
 
-![Airflow events diagram](./diagrama_eventos_airflow.png)
+```mermaid
+flowchart LR
+    E[extractloadlivedata] --> Q1[SQS FIFO] --> T[transformlivedata]
+    T --> S{{SNS FIFO: transformed_positions_ready}}
+    S --> Q2[SQS FIFO] --> F[refinedfinishedtrips]
+    S --> Q3[SQS FIFO] --> U[updatelatestpositions]
+    F --> Q4[SQS FIFO: finished_trips_ready] --> TF[refinedtripfacts]
+    ES[EventBridge Scheduler: daily] --> G[gtfs on Step Functions]
+    G --> Q5[SQS FIFO: trip_details_ready] --> SY[refinedsynctripdetails]
+```
 
-- `gtfs` publishes the Dataset `gtfs://trip_details_ready`
-- `refinedsynctripdetails` is triggered by that Dataset, which means it runs automatically after successful completion of the `gtfs` pipeline
-- `transformlivedata` publishes the Dataset `sptrans://trusted/transformed_positions_ready`
-- `refinedfinishedtrips` and `updatelatestpositions` are triggered by that Dataset, which means they run automatically after successful completion of the `transformlivedata` pipeline
-- `refinedfinishedtrips` publishes the Dataset `sptrans://refined/finished_trips_ready`
-- `refinedtripfacts` is triggered by that Dataset, which means it runs automatically after successful completion of the `refinedfinishedtrips` pipeline
+- `extractloadlivedata` sends one message per raw file to the queue of `transformlivedata`
+- `transformlivedata` publishes `transformed_positions_ready` to an SNS topic, which feeds the queues of `refinedfinishedtrips` and `updatelatestpositions`
+- `refinedfinishedtrips` sends `finished_trips_ready` to the queue of `refinedtripfacts`
+- EventBridge Scheduler starts `gtfs` daily, and Step Functions runs its steps
+- `gtfs` sends `trip_details_ready` to the queue of `refinedsynctripdetails`
+- A message stays in its queue until it is processed successfully. After too many failures it moves to a dead-letter queue
 
 ### Local Centralised Log Stack (Loki + Promtail + Grafana + Alertmanager)
 
@@ -72,6 +82,8 @@ The diagram below complements the DAG descriptions by showing the event-driven o
 - `alertmanager`: alert manager for routing and grouping alerts emitted by the observability layer
 
 In this stack, Loki Ruler evaluates alert rules and forwards events to Alertmanager, which sends email notifications by severity.
+
+In AWS, logs go to Amazon CloudWatch Logs and are kept for 90 days.
 
 Minimal observability stack startup:
 

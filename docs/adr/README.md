@@ -1,0 +1,20 @@
+# Registros de Decisão Arquitetural (ADRs)
+
+Um ADR documenta uma decisão arquitetural significativa: o contexto que a motivou, o que foi decidido, as alternativas descartadas e as consequências (positivas e negativas) resultantes.
+
+O objetivo não é justificar escolhas depois do fato, mas registrar o raciocínio no momento da decisão, para que colaboradores futuros entendam *por que* o código é como é — não apenas *o que* ele faz.
+
+## Como usar
+
+- Cada ADR é imutável após aceito. Se uma decisão for revisada, um novo ADR substitui o anterior (marcar o antigo como `Substituído por ADR-XXX`).
+- Para propor uma nova decisão, crie um arquivo seguindo o padrão `NNN-titulo-em-kebab-case.md` com status `Proposto`, seguindo a estrutura dos ADRs existentes.
+- Numere sequencialmente a partir do próximo número disponível.
+
+---
+
+## Índice de decisões
+
+| ADR | Título | Status |
+|-----|--------|--------|
+| [ADR-001](./001-aws-como-plataforma-e-terraform.md) | AWS como plataforma e Terraform para infraestrutura como código | Aceito |
+| [ADR-002](./002-ingestao-em-ecs-fargate-com-buffer-em-efs.md) | Serviço de ingestão em ECS Fargate com buffer em EFS | Aceito |
