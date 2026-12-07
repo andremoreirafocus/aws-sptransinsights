@@ -21,3 +21,4 @@ O objetivo não é justificar escolhas depois do fato, mas registrar o raciocín
 | [ADR-003](./003-coreografia-e-processamento-dos-pipelines-continuos-stateless.md) | Coreografia e processamento dos pipelines contínuos stateless | Proposto |
 | [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md) | Pipeline stateful `refinedfinishedtrips` no ECS com SQS na entrada e na saída | Proposto |
 | [ADR-005](./005-ingestao-e-processamento-do-gtfs.md) | Pipelines de ingestão e processamento do GTFS | Proposto |
+| [ADR-006](./006-armazenamento-da-camada-trusted.md) | Armazenamento da camada trusted | Proposto |
