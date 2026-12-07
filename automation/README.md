@@ -1,3 +1,5 @@
+> **Aviso:** este arquivo ainda reflete a solução legada e será reescrito ou atualizado conforme as decisões forem tomadas ou as implementações forem concluídas.
+
 ## Objetivo deste subprojeto
 Automatizar as operações de implantação e promoção de código, garantindo que lint, SAST, type checking e testes unitários sejam executados antes de qualquer alteração em produção.
 

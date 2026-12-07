@@ -1,3 +1,5 @@
+> **Notice:** this file still reflects the legacy solution and will be rewritten or updated as decisions are made or implementations are completed.
+
 ## Purpose of this subproject
 
 Automate deployment and code-promotion operations, ensuring that lint, SAST, type checking, and unit tests run before any production change.

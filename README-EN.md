@@ -1,3 +1,5 @@
+> **Notice:** this file still reflects the legacy solution and will be rewritten or updated as decisions are made or implementations are completed.
+
 This project provides its users with visualizations of the current positions of all buses tracked by SPTrans and presents information about the trips completed in the last few hours.
 
 To achieve this, Sptransinsights extracts the positions of all buses in circulation at regular intervals, stores this data, and generates information about each vehicle’s trips on each route. This allows users to gain insights and identify better times to travel.
