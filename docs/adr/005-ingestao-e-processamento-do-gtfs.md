@@ -43,7 +43,7 @@ O pipeline `gtfs` salva suas tabelas em **Apache Iceberg** em vez de arquivos Pa
 - Os dados que hoje trafegam entre as etapas por XCom passam a trafegar pela entrada e saída dos estados.
 - O `transformlivedata` e o `refinedsynctripdetails`, que hoje leem a `trip_details` como um arquivo Parquet, precisam ler a tabela Iceberg e selecionar a versão válida.
 - O `refinedsynctripdetails` precisará ser atualizado para refletir essa mudança: hoje ele esvazia e recarrega a tabela refined, mantendo apenas a versão atual, enquanto as viagens passadas precisam ser consultadas com os dados válidos na época. Como o histórico chega à camada refined será tratado junto com o armazenamento dessa camada.
-- É necessário um catálogo Iceberg, ainda não escolhido.
+- O catálogo Iceberg passa a ser uma dependência de execução: sem ele, o `gtfs` não consegue publicar, e o `transformlivedata` e o `refinedsynctripdetails` não conseguem ler a `trip_details`. Como o `transformlivedata` a lê em toda execução, uma indisponibilidade do catálogo interrompe o processamento das posições ao vivo.
 - Custo estimado em `us-east-1`: cerca de US$ 0,35 por mês (cálculos abaixo).
 
 ### Requisitos para a estimativa
@@ -108,4 +108,4 @@ Premissas: cerca de 38.000 bytes por execução dos dois pipelines, a partir dos
 | CloudWatch Logs | 0,00 |
 | **Total** | **0,35** |
 
-O banco de dados e o armazenamento no S3 não estão incluídos, pois o armazenamento da camada trusted (ADR-006) e da camada refined ainda não foi discutido.
+O banco de dados e o armazenamento no S3 não estão incluídos.
