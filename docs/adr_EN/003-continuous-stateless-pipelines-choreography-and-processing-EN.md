@@ -97,7 +97,7 @@ The backfill of `transformlivedata` starts the rebuild of the following layers t
 
 #### Backfill of `refinedfinishedtrips` and `refinedtripfacts`
 
-Nothing is decided for these two pipelines. The mechanism above is initially assumed as the suggested approach for these two pipelines until a deeper analysis and review is performed.
+The mechanism above is initially assumed as the suggested approach for these two pipelines until a deeper analysis and review is performed.
 
 - `refinedfinishedtrips` will be redesigned ([ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md)), so no statement is made here on how its backfill will work.
 - `refinedtripfacts` receives a logic date as input, which is fed to a SQL query, so its backfill may work the same way, or it may be better to create one that runs for a range of dates. Today it skips the rows that already exist, which a rebuild after a change in the data model has to take into account.

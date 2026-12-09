@@ -97,7 +97,7 @@ O backfill do `transformlivedata` inicia a reconstrução das camadas seguintes 
 
 #### Backfill do `refinedfinishedtrips` e do `refinedtripfacts`
 
-Nada está decidido para esses dois pipelines. O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses dois pipelines até que uma análise e revisão mais profundas sejam feitas.
+O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses dois pipelines até que uma análise e revisão mais profundas sejam feitas.
 
 - O `refinedfinishedtrips` será redesenhado ([ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md)), então nenhuma afirmação é feita aqui sobre como seu backfill funcionará.
 - O `refinedtripfacts` recebe uma data lógica como entrada, que alimenta uma consulta SQL, então seu backfill pode funcionar da mesma forma, ou pode ser melhor criar um que execute para um intervalo de datas. Hoje ele ignora as linhas que já existem, o que uma reconstrução após uma mudança no modelo de dados precisa levar em conta.
