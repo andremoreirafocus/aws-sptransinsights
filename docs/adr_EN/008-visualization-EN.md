@@ -26,6 +26,21 @@ This is an exception to the preference for managed services. Reasons:
 - **Minimal rewrite:** the cards, the filters, the 10 SQL files and the provisioning scripts carry over.
 - **Cost and feasibility of the managed alternative:** its live map needs capacity pricing, which costs several times more, requires code of our own, and may not be available (see the comparison).
 
+### Application database
+
+Metabase keeps its own state, such as users, questions, dashboards and settings, in an application database. Today it is a separate PostgreSQL database, with its own user, in the same server as the analytical data.
+
+Use a **separate managed PostgreSQL instance, `db.t4g.micro`**, for it. Reason: decoupling. The state of the visualization tool is independent of the data server, which makes life easier if the tool is migrated to another one, or even to Metabase Cloud, later.
+
+| | Separate `db.t4g.micro` (chosen) | Same server as the refined database |
+|---|---|---|
+| Decoupling from the data | Independent: its own failures and upgrades | Shares the server, its failures and its upgrades |
+| Migrating the visualization tool later, to another tool or to Metabase Cloud | The state is in its own instance, which can be kept, moved or removed without touching the data server | The state is inside the data server, and has to be extracted from it |
+| Restoring the refined database | The state of Metabase is untouched | A restore to an earlier point also rolls back the dashboards and settings |
+| Security | The administrative user of Metabase is on its own instance | A user with full rights on a database in the data server |
+| Cost | About US$ 14 a month, estimated | None beyond its storage |
+| Operation | A second managed instance | One server |
+
 ### Comparison of Metabase on ECS Fargate and Amazon Quick Sight
 
 | | Metabase on ECS Fargate | Amazon Quick Sight |
@@ -37,6 +52,7 @@ This is an exception to the preference for managed services. Reasons:
 | Refresh every minute | Set once in the dashboard, as it is today | With direct query the data refreshes when a dashboard is opened. A timed refresh of an open dashboard is not documented, and AWS states that capacity pricing is required for programmatic refresh of dashboards. The Quick pricing FAQ says upgraded Reader licences do not include Reader capacity pricing, and does not say whether an account with them can still buy it |
 | Rewrite | None | Datasets, cards, filters and the map |
 | Operating work | An ECS service, a load balancer with a certificate, sign-in, upgrades and the backup of its application database | None |
+| Application database | A separate managed PostgreSQL instance for its state | None to manage |
 | Price model | Fixed, whatever the number of users | Per user: US$ 24 per author and US$ 3 per reader; capacity pricing for a live refresh, from US$ 250 a month; a possible account fee (see the notice) |
 | Main risk | The operating work | The account fee after the waiver, capacity pricing for the live map, and no documented timed refresh |
 
@@ -44,7 +60,7 @@ This is an exception to the preference for managed services. Reasons:
 
 ### Other candidates considered and discarded
 
-- **Amazon Managed Grafana:** discarded for the experience for business users.
+- **Amazon Managed Grafana:** discarded due to possible issue related to the user experience for business users.
 - **Power BI service:** the minimum refresh of a regular workspace is 30 minutes, which does not fit a live map.
 - **Power BI Desktop:** the copies of the report file cannot be controlled, and every user would need access to the database.
 - **Metabase Cloud:** the cost was judged too high.
@@ -55,8 +71,10 @@ This is an exception to the preference for managed services. Reasons:
 - The dashboard, the filters, the scripts and the live map carry over unchanged.
 - Users keep the tool they know.
 - The cost is fixed, with no per-user charge and no capacity pricing.
+- The state of Metabase is decoupled from the data server, which eases a later migration of the visualization tool.
 
 **Negative / Tradeoffs:**
+- A second managed instance for the application database, about US$ 14 a month.
 - It breaks the preference for managed services: we operate the service, the load balancer with its certificate, sign-in, upgrades and the backup of its application database.
 - The provisioning scripts run on Docker today, and have to be adapted to the new environment.
 - The refresh of the dashboard is a setting made once in its interface, not provisioned as code.
@@ -71,7 +89,8 @@ The figures below are an estimate. This is the data it requires, to be obtained 
 | Fargate Linux/x86 price | US$ 0.000011244 per vCPU-second and US$ 0.000001235 per GB-second | AWS Fargate pricing page, example for US East (N. Virginia) |
 | Load balancer price | US$ 0.0225 per hour and US$ 0.008 per LCU-hour | AWS load balancer pricing page, examples for US East (N. Virginia) |
 | Load balancer capacity units | 1 LCU, all month | Assumed; not measured |
-| Metabase application database | not included | Not defined |
+| Application database instance | `db.t4g.micro`, 744 hours a month, with 20 GB of storage | Assumed; not measured |
+| Application database prices | US$ 0.016 per hour and US$ 0.115 per GB-month | Assumed; to be confirmed on the official AWS pages |
 | Data transfer, logs and certificate | not included | Not estimated |
 | Quick Sight authors and readers | 1 author and 4 readers | Assumed; not defined |
 | Quick Sight prices | US$ 24 per author, US$ 3 per reader, US$ 250 for 500 sessions and US$ 0.50 for each additional one | AWS pricing pages; the region is a selector that was not read, so to be confirmed for `us-east-1` |
@@ -86,6 +105,14 @@ Month of 744 hours.
 - Load balancer, hourly: 744 h x US$ 0.0225 = US$ 16.74
 - Load balancer capacity: 1 LCU x 744 h x US$ 0.008 = US$ 5.95
 - **Total: about US$ 59.4 a month**
+
+### Cost calculation of the application database
+
+- Instance: 744 h x US$ 0.016 = US$ 11.90
+- Storage: 20 GB x US$ 0.115 = US$ 2.30
+- **Total: about US$ 14.20 a month**
+
+Metabase with its application database: about **US$ 73.6 a month**.
 
 ### Cost calculation of Quick Sight
 
@@ -102,7 +129,7 @@ The readers are billed by session under capacity pricing, not per user. The US$ 
 - Number of users, and whether any of them is the public.
 - How users sign in to Metabase.
 - Size of the task, to be measured with the real dashboard.
-- Where the Metabase application database lives, and how it is backed up.
+- The size of the application database, and its backup and restore.
 - The domain and certificate of the load balancer.
 - How the provisioning scripts are adapted, and how the dashboard refresh is set.
 - The Metabase upgrade policy.
