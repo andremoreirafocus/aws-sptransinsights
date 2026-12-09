@@ -9,7 +9,7 @@ Today every run of `refinedfinishedtrips` reads again the positions of the last 
 
 ## Decision
 
-Run `refinedfinishedtrips` as a **stateful task on Amazon ECS**, with **SQS as input and output**: it reads from its own queue, fed by the SNS topic of `transformlivedata`, and sends a message to the queue of `refinedtripfacts` ([ADR-003](./003-continuous-stateless-pipelines-choreography-and-processing-EN.md)).
+Run `refinedfinishedtrips` as a **stateful task on Amazon ECS**, with **queues as input and output** ([ADR-003](./003-continuous-stateless-pipelines-choreography-and-processing-EN.md)).
 
 When it starts, it does what it does today. After that, it handles new data incrementally.
 
@@ -46,13 +46,13 @@ The incremental processing does not exist yet, so its CPU and memory use has not
 
 ### Public IPv4 cost calculation
 
-Assumption: the task uses a public IP, like the ingest service. The networking of this pipeline has not been decided; a VPC endpoint for SQS would cost about US$ 15 a month instead.
+Assumption: the task uses a public IP. The networking of this pipeline has not been decided; a VPC endpoint for SQS would cost about US$ 15 a month instead.
 
 - 1 address x 744 h x US$ 0.005 = **US$ 3.72 a month**
 
 ### SQS message cost calculation
 
-Assumptions: FIFO queues, one input and one output message per minute, below 64 KB, no batching or retries, one long poll of 20 s, US$ 0.50 per million requests.
+Assumptions: one input and one output message per minute, below 64 KB, no batching or retries, one long poll of 20 s, US$ 0.50 per million requests.
 
 - Input receive and delete: 2 x 44,640 = 89,280 requests
 - Polls of an empty queue (worst case): 3 x 44,640 = 133,920 requests

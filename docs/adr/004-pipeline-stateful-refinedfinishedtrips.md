@@ -9,7 +9,7 @@ Hoje cada execução do `refinedfinishedtrips` lê novamente as posições das �
 
 ## Decisão
 
-Executar o `refinedfinishedtrips` como uma **task stateful no Amazon ECS**, com **SQS na entrada e na saída**: ele lê sua própria fila, alimentada pelo tópico SNS do `transformlivedata`, e envia uma mensagem para a fila do `refinedtripfacts` ([ADR-003](./003-coreografia-e-processamento-dos-pipelines-continuos-stateless.md)).
+Executar o `refinedfinishedtrips` como uma **task stateful no Amazon ECS**, com **filas na entrada e na saída** ([ADR-003](./003-coreografia-e-processamento-dos-pipelines-continuos-stateless.md)).
 
 Ao iniciar, faz o que faz hoje. Depois disso, trata os dados novos de forma incremental.
 
@@ -46,7 +46,7 @@ O processamento incremental ainda não existe, portanto seu uso de CPU e memóri
 
 ### Cálculo do custo do IPv4 público
 
-Premissa: a task usa IP público, como o serviço de ingestão. A rede deste pipeline ainda não foi decidida; um VPC endpoint para o SQS custaria cerca de US$ 15 por mês no lugar.
+Premissa: a task usa IP público. A rede deste pipeline ainda não foi decidida; um VPC endpoint para o SQS custaria cerca de US$ 15 por mês no lugar.
 
 - 1 endereço x 744 h x US$ 0,005 = **US$ 3,72 por mês**
 

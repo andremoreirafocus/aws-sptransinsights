@@ -23,3 +23,4 @@ The goal is not to justify choices after the fact, but to record the reasoning a
 | [ADR-005](./005-gtfs-ingest-and-processing-EN.md) | GTFS ingest and processing pipelines | Proposed |
 | [ADR-006](./006-trusted-layer-storage-EN.md) | Trusted layer storage | Proposed |
 | [ADR-007](./007-refined-layer-storage-EN.md) | Refined layer storage | Proposed |
+| [ADR-008](./008-visualization-EN.md) | Visualization | Proposed |

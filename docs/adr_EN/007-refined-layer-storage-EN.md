@@ -48,7 +48,7 @@ Start with **Standard**, measure the I/O, and change to **I/O-Optimized** if it 
 
 Data older than 90 days stays in the database: the `trip_facts` partitions are kept beyond 90 days and not dropped. Reason: the volume. The history is estimated at about 0.55 GB a year (assumption); its size in the database, with the 6 indexes of `trip_facts`, has not been measured.
 
-Moving the history to **Apache Iceberg** tables on S3 would lower the storage price, but adds an archive process, a Glue endpoint and historical queries. On storage price alone it pays for itself from about **107 GB** of archived history with Aurora Standard (about 41 GB with I/O-Optimized), far above the estimated size, so it is deferred. If the history approaches that size, the archive process can be added: Aurora PostgreSQL queries Iceberg tables in the AWS Glue Data Catalog directly, as read-only foreign tables (available from Aurora PostgreSQL 17.11 and 18.6), so the engine and the SQL do not change.
+Moving the history to **Apache Iceberg** tables on S3 would lower the storage price, but adds an archive process, a Glue endpoint and historical queries. On storage price alone it pays for itself from about **107 GB** of archived history with Aurora Standard (about 41 GB with I/O-Optimized), far above the estimated size, so it is deferred. If the history approaches that size, the archive process can be added: Aurora PostgreSQL queries Iceberg tables directly, as read-only foreign tables (available from Aurora PostgreSQL 17.11 and 18.6), so the engine and the SQL do not change.
 
 ## Alternatives considered and discarded
 

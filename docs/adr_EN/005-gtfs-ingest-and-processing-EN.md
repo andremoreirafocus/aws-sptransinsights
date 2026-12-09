@@ -28,7 +28,7 @@ The `gtfs` pipeline saves its tables in **Apache Iceberg** instead of Parquet fi
 ## Alternatives considered and discarded
 
 - **One SQS queue per step:** we would have to build the orchestration and the history ourselves.
-- **Provisioned MWAA:** about US$ 350 a month for a daily batch.
+- **Provisioned MWAA:** cost, for a daily batch.
 - **MWAA Serverless:** it would cost little for a daily batch, but requires rewriting the DAG in YAML, and its Python tasks, according to the sources consulted, cannot reach external endpoints such as the SPTrans download. Not verified against AWS documentation.
 - **Keeping Parquet files replaced on each run:** the old records are lost.
 

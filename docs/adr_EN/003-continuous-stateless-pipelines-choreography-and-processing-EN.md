@@ -35,19 +35,19 @@ Replace the request table and Airflow Datasets with **Amazon SQS**, with one **F
 - The handler receives the message, calls the pipeline, publishes the next message on success and only then lets the message be deleted.
 - **FIFO, with one message group per queue:** it keeps one run at a time and the creation order.
 
-### Retries and failures
+### Failures and re-invocation
 
 Today the retries are defined in Airflow, not in the pipelines: `orchestratetransform` triggers a failed `transformlivedata` run again, `refinedtripfacts` has 3 task retries, and `updatelatestpositions` and `refinedfinishedtrips` have none. Each DAG also allows one run at a time. In the new architecture nothing does this unless it is designed, so the policy is defined per pipeline.
 
 The deliverable is the trip information. A `transformlivedata` run that is not processed leaves a gap in the positions that make up a trip, and the raw position exists, otherwise ingest would not have sent the message. What decides is whether the error is recoverable, not how many times it was tried.
 
-- **`transformlivedata`, recoverable error: wait.** For example, storage or catalog unavailable, a timeout or throttling. The message returns to the queue after its visibility timeout and is tried again until it succeeds. The order is kept, and the messages behind it wait.
+- **`transformlivedata`, recoverable error: wait.** For example, a service dependency unavailable, a timeout or throttling. The message stays in the queue and the handler is invoked again with it until it succeeds. The order is kept, and the messages behind it wait.
 - **`transformlivedata`, unrecoverable error: move on.** The raw data itself is invalid and cannot be captured again. The handler sends the message to the dead-letter queue itself, not by counting receives, and the flow continues. The raw file stays in S3, so what can be recovered is reprocessed later by backfill.
 - **An error that is not classified waits by default:** skipping loses positions of a trip, while waiting only delays it.
 - **No automatic limit on the wait:** moving on after some time would leave gaps in trips. An alarm on the age of the oldest message shows the blockage, and a person decides whether to fix the cause or to move the message to the dead-letter queue.
 - **The pipeline has to say whether a failure is recoverable**, so the handler can apply this rule.
-- **`updatelatestpositions`: no retry.** It only shows the current state, so the next message fixes it. A failed run is reported and the message is deleted, with no redelivery and no dead-letter queue.
-- **`refinedtripfacts`: limited retries, then the dead-letter queue.** A lost run leaves trips without facts, and it is safe to repeat, as rows that already exist are skipped. The delay between attempts, times the number of attempts, has to cover the recovery time objective of the refined database (30 minutes); otherwise a database outage sends its messages to the dead-letter queue.
+- **`updatelatestpositions`: no re-invocation.** It only shows the current state, so the next message fixes it. A failed run is reported and the message is deleted, with no redelivery and no dead-letter queue.
+- **`refinedtripfacts`: limited re-invocations, then the dead-letter queue.** A lost run leaves trips without facts, and it is safe to repeat, as rows that already exist are skipped. The delay between attempts, times the number of attempts, has to be long enough to cover an outage of any AWS service the pipeline uses; otherwise the outage sends its messages to the dead-letter queue.
 - **`refinedfinishedtrips`:** the same reasoning as `updatelatestpositions` is expected, and it is covered by [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md).
 - A problem in a following layer may have a solution, by fixing the code of the pipeline that produced the data and reprocessing.
 
@@ -71,7 +71,7 @@ The processing details below were worked out on `transformlivedata`.
 - **The same code and the same image:** the pipeline is a **package** that does not depend on who calls it. A single **versioned container image**, pushed once to ECR, serves the live handler and the backfill, with a different entry point that does not publish to the live topic. Reason: both always run the same code, with a single build and deployment, and rollback is applying the previous version.
 - **Cost of this simplicity:** every file repeats the work of a run, including loading `trip_details`, so it is slower per file than a task that works through many files in a loop. This is accepted, because the loop would be more code to maintain.
 - **Safe to repeat:** reprocessing a file overwrites the same output.
-- Data older than about 90 days is in a colder storage class, and its backfill is a manual process that may require a restore.
+- Data older than about 90 days may be in a colder storage class, and its backfill is a manual process that may require a restore.
 - `updatelatestpositions` needs no backfill, as it holds only the current state.
 
 #### Time to backfill
@@ -108,8 +108,8 @@ The mechanism above is initially assumed as the suggested approach for these two
 - **S3 event notifications as the producer:** an event cannot be requested again; if it never reaches the queue, nothing records that a file is waiting.
 - **An event delivered directly to the consumer:** the processing is lost if the consumer fails.
 - **Standard queue:** does not keep the processing order.
-- **Retrying every error forever:** a file whose data can never be processed would loop without being resolved. Only recoverable errors wait.
-- **Limited retries, then moving on, for every error:** a recoverable error, such as an outage, would send positions to the dead-letter queue and leave gaps in trips.
+- **Re-invoking the handler for every error, forever:** a file whose data can never be processed would loop without being resolved. Only recoverable errors wait.
+- **Limited re-invocations, then moving on, for every error:** a recoverable error, such as an outage, would send positions to the dead-letter queue and leave gaps in trips.
 - **Step Functions for the continuous pipelines:** workable, but with more lock-in and more work.
 - **MWAA, provisioned or serverless:** does not fit the 1-minute interval. Running Airflow at 1 or even 2-minute intervals is not good practice, as it is made for batch scheduling. Also against it are cost (about US$ 350 and US$ 240 a month respectively, estimated) and Airflow scheduling delay.
 - **Self-run Airflow on ECS:** running Airflow in containers only makes sense on EKS, which is not part of the current proposal.
@@ -126,7 +126,7 @@ The mechanism above is initially assumed as the suggested approach for these two
 
 **Positive:**
 - The business logic of the pipelines stays.
-- Retries, dead-letter queue and message-age alarms are managed.
+- Re-invocation, dead-letter queue and message-age alarms are managed.
 - Live processing and backfill use the same code.
 - The backfill of `transformlivedata` can start the rebuild of the following layers through messages.
 - Recoverable failures resolve themselves without losing positions.
@@ -144,11 +144,11 @@ The mechanism above is initially assumed as the suggested approach for these two
 ## Open points
 
 - Classification of the errors of `transformlivedata` into recoverable and unrecoverable, and how the pipeline signals it.
-- Number of attempts and their spacing for `refinedtripfacts`, covering the recovery time objective of the refined database.
+- Number of attempts and their spacing for `refinedtripfacts`, covering an outage of any AWS service the pipeline uses.
 - Thresholds of the alarm on the age of the oldest message.
 - Duration of the `transformlivedata` run, to confirm the catch-up time, and whether several messages are processed per invocation while catching up.
 - Whether, after catching up, the consumers that only show the current state process only the newest message of a batch.
-- How failed runs that are not retried are counted and alerted.
+- How failed runs that are not re-invoked are counted and alerted.
 - How to handle failures in the consumers of the following layers.
 - The message contract of the backfill: the format of the window.
 - Whether the end of the window is inclusive, and the timezone of the timestamps.

@@ -35,19 +35,19 @@ Substituir a tabela de solicitações e os Airflow Datasets por **Amazon SQS**, 
 - O handler recebe a mensagem, chama o pipeline, publica a mensagem seguinte em caso de sucesso e só então permite que a mensagem seja excluída.
 - **FIFO, com um grupo de mensagens por fila:** mantém uma execução por vez e a ordem de criação.
 
-### Retentativas e falhas
+### Falhas e reinvocação
 
 Hoje as retentativas são definidas no Airflow, não nos pipelines: o `orchestratetransform` dispara novamente uma execução com falha do `transformlivedata`, o `refinedtripfacts` tem 3 retentativas de task, e o `updatelatestpositions` e o `refinedfinishedtrips` não têm nenhuma. Cada DAG também permite uma execução por vez. Na nova arquitetura nada disso acontece a menos que seja projetado, então a política é definida por pipeline.
 
 A entrega é a informação das viagens. Uma execução do `transformlivedata` que não é processada deixa uma lacuna nas posições que compõem uma viagem, e a posição raw existe, caso contrário a ingestão não teria enviado a mensagem. O que decide é se o erro é recuperável, não quantas vezes foi tentado.
 
-- **`transformlivedata`, erro recuperável: esperar.** Por exemplo, armazenamento ou catálogo indisponível, timeout ou limitação de taxa. A mensagem volta à fila após seu visibility timeout e é tentada de novo até ter sucesso. A ordem é mantida, e as mensagens atrás dela esperam.
+- **`transformlivedata`, erro recuperável: esperar.** Por exemplo, uma dependência de serviço indisponível, timeout ou limitação de taxa. A mensagem permanece na fila e o handler é invocado novamente com ela até ter sucesso. A ordem é mantida, e as mensagens atrás dela esperam.
 - **`transformlivedata`, erro irrecuperável: seguir adiante.** O próprio dado raw é inválido e não pode ser capturado novamente. O handler envia a mensagem à dead-letter queue por conta própria, não pela contagem de recebimentos, e o fluxo continua. O arquivo raw permanece no S3, então o que puder ser recuperado é reprocessado depois por backfill.
 - **Um erro não classificado espera por padrão:** pular perde posições de uma viagem, enquanto esperar apenas a atrasa.
 - **Nenhum limite automático para a espera:** seguir adiante após algum tempo deixaria lacunas nas viagens. Um alarme sobre a idade da mensagem mais antiga mostra o bloqueio, e uma pessoa decide se corrige a causa ou move a mensagem para a dead-letter queue.
 - **O pipeline precisa informar se uma falha é recuperável**, para que o handler aplique essa regra.
-- **`updatelatestpositions`: sem retentativa.** Ele mostra apenas o estado atual, então a próxima mensagem corrige. Uma execução com falha é reportada e a mensagem é excluída, sem reentrega e sem dead-letter queue.
-- **`refinedtripfacts`: retentativas limitadas, depois a dead-letter queue.** Uma execução perdida deixa viagens sem fatos, e repeti-la é seguro, pois as linhas que já existem são ignoradas. O intervalo entre as tentativas, vezes o número de tentativas, precisa cobrir o objetivo de tempo de recuperação do banco refined (30 minutos); caso contrário, uma indisponibilidade do banco envia suas mensagens à dead-letter queue.
+- **`updatelatestpositions`: sem reinvocação.** Ele mostra apenas o estado atual, então a próxima mensagem corrige. Uma execução com falha é reportada e a mensagem é excluída, sem reentrega e sem dead-letter queue.
+- **`refinedtripfacts`: reinvocações limitadas, depois a dead-letter queue.** Uma execução perdida deixa viagens sem fatos, e repeti-la é seguro, pois as linhas que já existem são ignoradas. O intervalo entre as tentativas, vezes o número de tentativas, precisa ser longo o bastante para cobrir uma indisponibilidade de qualquer serviço da AWS que o pipeline use; caso contrário, a indisponibilidade envia suas mensagens à dead-letter queue.
 - **`refinedfinishedtrips`:** espera-se o mesmo raciocínio do `updatelatestpositions`, e ele é tratado no [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md).
 - Um problema em uma camada seguinte pode ter solução, corrigindo o código do pipeline que produziu o dado e reprocessando.
 
@@ -71,7 +71,7 @@ Os detalhes de processamento abaixo foram definidos sobre o `transformlivedata`.
 - **O mesmo código e a mesma imagem:** o pipeline é um **pacote** que não depende de quem o chama. Uma única **imagem de container versionada**, enviada uma vez ao ECR, atende o handler ao vivo e o backfill, com um ponto de entrada diferente que não publica no tópico ao vivo. Motivo: os dois executam sempre o mesmo código, com um único build e deployment, e o rollback é aplicar a versão anterior.
 - **Custo dessa simplicidade:** cada arquivo repete o trabalho de uma execução, incluindo o carregamento da `trip_details`, então é mais lento por arquivo do que uma task que percorre vários arquivos em um loop. Isso é aceito, porque o loop seria mais código para manter.
 - **Seguro para repetir:** reprocessar um arquivo sobrescreve a mesma saída.
-- Dados com mais de cerca de 90 dias ficam em uma classe de armazenamento mais fria, e seu backfill é um processo manual que pode exigir restauração.
+- Dados com mais de cerca de 90 dias podem ficar em uma classe de armazenamento mais fria, e seu backfill é um processo manual que pode exigir restauração.
 - O `updatelatestpositions` não precisa de backfill, pois guarda apenas o estado atual.
 
 #### Tempo do backfill
@@ -108,8 +108,8 @@ O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses 
 - **Notificações de eventos do S3 como produtor:** um evento não pode ser solicitado novamente; se não chegar à fila, nada registra que há um arquivo aguardando.
 - **Evento entregue diretamente ao consumidor:** o processamento se perde se o consumidor falhar.
 - **Fila standard:** não mantém a ordem de processamento.
-- **Retentar todo erro para sempre:** um arquivo cujo dado nunca poderá ser processado ficaria em loop sem ser resolvido. Apenas os erros recuperáveis esperam.
-- **Retentativas limitadas e depois seguir adiante, para todo erro:** um erro recuperável, como uma indisponibilidade, enviaria posições à dead-letter queue e deixaria lacunas nas viagens.
+- **Reinvocar o handler a cada erro, para sempre:** um arquivo cujo dado nunca poderá ser processado ficaria em loop sem ser resolvido. Apenas os erros recuperáveis esperam.
+- **Reinvocações limitadas e depois seguir adiante, para todo erro:** um erro recuperável, como uma indisponibilidade, enviaria posições à dead-letter queue e deixaria lacunas nas viagens.
 - **Step Functions para os pipelines contínuos:** viável, mas com mais lock-in e mais trabalho.
 - **MWAA, provisionado ou serverless:** não se encaixa no intervalo de 1 minuto. Executar o Airflow em intervalos de 1 ou mesmo 2 minutos não é uma boa prática, pois ele é feito para agendamento em lote. Pesam também o custo (cerca de US$ 350 e US$ 240 por mês, respectivamente, estimados) e o atraso de agendamento do Airflow.
 - **Airflow auto-gerenciado no ECS:** executar o Airflow em containers só faz sentido no EKS, que não faz parte da proposta atual.
@@ -126,7 +126,7 @@ O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses 
 
 **Positivo:**
 - A lógica de negócio dos pipelines permanece.
-- Retentativas, dead-letter queue e alarmes de idade das mensagens são gerenciados.
+- Reinvocação, dead-letter queue e alarmes de idade das mensagens são gerenciados.
 - O processamento ao vivo e o backfill usam o mesmo código.
 - O backfill do `transformlivedata` pode iniciar a reconstrução das camadas seguintes por mensagens.
 - Falhas recuperáveis se resolvem sozinhas, sem perder posições.
@@ -144,11 +144,11 @@ O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses 
 ## Pontos em aberto
 
 - Classificação dos erros do `transformlivedata` em recuperáveis e irrecuperáveis, e como o pipeline a sinaliza.
-- Número de tentativas e o espaçamento entre elas para o `refinedtripfacts`, cobrindo o objetivo de tempo de recuperação do banco refined.
+- Número de tentativas e o espaçamento entre elas para o `refinedtripfacts`, cobrindo uma indisponibilidade de qualquer serviço da AWS que o pipeline use.
 - Limites do alarme sobre a idade da mensagem mais antiga.
 - Duração da execução do `transformlivedata`, para confirmar o tempo de recuperação do atraso, e se várias mensagens são processadas por invocação durante a recuperação.
 - Se, após recuperar o atraso, os consumidores que mostram apenas o estado atual processam somente a mensagem mais nova de um lote.
-- Como as execuções com falha que não são retentadas são contadas e alertadas.
+- Como as execuções com falha que não são reinvocadas são contadas e alertadas.
 - Como tratar falhas nos consumidores das camadas seguintes.
 - O contrato das mensagens do backfill: o formato da janela.
 - Se o fim da janela é inclusivo, e o fuso horário dos timestamps.

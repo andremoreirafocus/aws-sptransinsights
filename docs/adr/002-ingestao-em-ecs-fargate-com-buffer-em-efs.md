@@ -18,12 +18,10 @@ Manter o serviço como está e executá-lo no **Amazon ECS Fargate**, com o buff
 
 Decisões decorrentes:
 
-- **Notificação:** o código de notificação precisa mudar de gravar em uma fila no banco de dados para enviar uma mensagem ao Amazon SQS, pois o SQS substitui a fila no banco. A retentativa das solicitações pendentes é mantida, para que nenhuma se perca enquanto o SQS estiver inacessível.
+- **Notificação:** o código de notificação precisa mudar de gravar em uma fila no banco de dados para enviar uma mensagem ao pipeline seguinte. A retentativa das solicitações pendentes é mantida, para que nenhuma se perca enquanto o destino estiver inacessível.
 - **Cache de pendências:** assume-se que o `diskcache` (SQLite) não é adequado ao EFS, pois bloqueios e write-ahead log do SQLite não são confiáveis em sistemas de arquivos de rede. Ele será substituído atrás de `src/infra/cache.py`, para que os serviços não mudem. A implementação será escolhida durante o desenvolvimento.
 - **Deployments:** não podem perder capturas, e apenas um extrator pode estar ativo, pois dois gravariam os mesmos nomes de arquivo e drenariam o mesmo buffer. O ECS mantém a task antiga e a nova em paralelo, e o serviço garante que só uma trabalhe. O mecanismo será definido durante o desenvolvimento.
 - **Rede:** a task usa IP público em sub-rede pública, sem NAT Gateway, porque a API da SPTrans não tem lista de IPs permitidos.
-
-- **Retenção de logs:** 90 dias, configurada no log group do CloudWatch via Terraform (`retention_in_days`). Motivo: permite observar tendências de erros ao longo de alguns meses, acompanha a retenção de 90 dias da `trip_facts` e tem custo desprezível. Sem essa configuração, os logs nunca expiram.
 
 ## Alternativas consideradas e descartadas
 
@@ -41,7 +39,7 @@ Decisões decorrentes:
 - Os logs JSON em `stdout` seguem para o CloudWatch Logs sem mudança de contrato.
 
 **Negativo / Tradeoffs:**
-- Quatro mudanças de código no serviço: o cliente de armazenamento de objetos (MinIO para S3, restrito à camada `infra/`, com IAM task role no lugar de chaves estáticas), a notificação via SQS, a substituição do cache e o controle de extrator único.
+- Quatro mudanças de código no serviço: o cliente de armazenamento de objetos (MinIO para S3, restrito à camada `infra/`, com IAM task role no lugar de chaves estáticas), a notificação ao pipeline seguinte, a substituição do cache e o controle de extrator único.
 - Capturas não feitas enquanto uma task com falha é substituída são perdidas.
 - Custo estimado em `us-east-1`: cerca de US$ 15,91 por mês: task ECS US$ 9,18, IPv4 público US$ 3,72, EFS US$ 1,20, mensagens SQS US$ 0,40, S3 US$ 1,16 e CloudWatch Logs US$ 0,25 (cálculos abaixo).
 
@@ -92,7 +90,7 @@ Premissas: camada raw no S3 Standard, um arquivo comprimido de 300 KB por minuto
 - Armazenamento: 3 meses x 13,4 GB = 40,2 GB x US$ 0,023 = US$ 0,92
 - **Total: US$ 1,16 por mês, com 3 meses de dados**
 
-Os dados raw são mantidos e passam para uma classe de armazenamento mais fria após cerca de 90 dias, para reduzir o custo sem perder o histórico. O backfill de dados mais antigos é um processo manual até que automatizá-lo compense, o que não é esperado. O cálculo considera os 3 meses em S3 Standard; o custo dos dados mais antigos não está incluído, pois a classe ainda não foi escolhida. Preços obtidos de fontes de terceiros.
+Os dados raw são mantidos e passam para uma classe de armazenamento mais fria após cerca de 90 dias, para reduzir o custo sem perder o histórico. O cálculo considera os 3 meses em S3 Standard; o custo dos dados mais antigos não está incluído, pois a classe ainda não foi escolhida. Preços obtidos de fontes de terceiros.
 
 ### Cálculo do custo do CloudWatch Logs
 

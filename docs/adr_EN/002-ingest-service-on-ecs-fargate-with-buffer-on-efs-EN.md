@@ -18,12 +18,10 @@ Keep the service as it is and run it on **Amazon ECS Fargate**, with the persist
 
 Resulting decisions:
 
-- **Notification:** the notification code has to change from saving to a database queue to sending a message to Amazon SQS, because SQS replaces the database queue. The retry of pending requests is kept, so that none is lost while SQS is unreachable.
+- **Notification:** the notification code has to change from saving to a database queue to sending a message to the next pipeline. The retry of pending requests is kept, so that none is lost while the destination is unreachable.
 - **Pending-item cache:** `diskcache` (SQLite) is assumed unsuitable for EFS, because SQLite locking and its write-ahead log are not reliable on network file systems. It will be replaced behind `src/infra/cache.py`, so the services do not change. The implementation is chosen during development.
 - **Deployments:** they must not lose snapshots, and only one extractor may be active, because two would write the same file names and drain the same buffer. ECS runs the old and new tasks side by side, and the service ensures only one of them works. The mechanism is defined during development.
 - **Networking:** the task uses a public IP in a public subnet, with no NAT Gateway, because the SPTrans API has no IP whitelist.
-
-- **Log retention:** 90 days, set on the CloudWatch log group through Terraform (`retention_in_days`). Reason: it allows error trends to be seen over a few months, matches the 90-day retention of `trip_facts` and costs very little. Without this setting, logs never expire.
 
 ## Alternatives considered and discarded
 
@@ -41,7 +39,7 @@ Resulting decisions:
 - JSON logs on `stdout` go to CloudWatch Logs with no change to the contract.
 
 **Negative / Tradeoffs:**
-- Four code changes to the service: the object storage client (MinIO to S3, confined to the `infra/` layer, with an IAM task role instead of static keys), notification through SQS, the cache replacement and the single-active-extractor control.
+- Four code changes to the service: the object storage client (MinIO to S3, confined to the `infra/` layer, with an IAM task role instead of static keys), notification to the next pipeline, the cache replacement and the single-active-extractor control.
 - Snapshots not taken while a failed task is being replaced are lost.
 - Estimated cost in `us-east-1`: about US$ 15.91 a month: ECS task US$ 9.18, public IPv4 US$ 3.72, EFS US$ 1.20, SQS messages US$ 0.40, S3 US$ 1.16 and CloudWatch Logs US$ 0.25 (calculations below).
 
@@ -92,7 +90,7 @@ Assumptions: raw layer on S3 Standard, one compressed file of 300 KB per minute,
 - Storage: 3 months x 13.4 GB = 40.2 GB x US$ 0.023 = US$ 0.92
 - **Total: US$ 1.16 a month, with 3 months of data**
 
-Raw data is kept and moves to a colder storage class after about 90 days, to lower cost without losing the history. Backfill of older data is a manual process until automating it pays off, which is not expected. The calculation considers the 3 months in S3 Standard; the cost of older data is not included, as the class has not been chosen. Prices come from third-party sources.
+Raw data is kept and moves to a colder storage class after about 90 days, to lower cost without losing the history. The calculation considers the 3 months in S3 Standard; the cost of older data is not included, as the class has not been chosen. Prices come from third-party sources.
 
 ### CloudWatch Logs cost calculation
 
@@ -115,5 +113,5 @@ Runs with failures and retries produce more logs. The 5 GB free tier is shared a
 | EFS | 1.20 |
 | SQS messages | 0.40 |
 | S3 (with 3 months of data) | 1.16 |
-| CloudWatch Logs (with 3 months of logs) | 0.25 |
+| CloudWatch Logs | 0.25 |
 | **Total** | **15.91** |
