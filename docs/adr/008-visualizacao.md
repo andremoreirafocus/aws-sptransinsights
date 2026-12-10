@@ -5,7 +5,7 @@
 
 ## Contexto
 
-Hoje os dashboards são servidos por um Metabase auto-hospedado, escolhido no [ADR legado 0012](../legacy/adr/0012-migracao-do-power-bi-para-metabase-self-hosted.md). O dashboard `SPTrans Insights` tem 14 cards e 5 filtros, todos escritos como SQL sobre a camada refined, e um mapa ao vivo da frota, que mostrava 11.197 veículos na captura de tela documentada. O Metabase o atualiza a cada minuto. Os dashboards operacionais estão em um Grafana separado, que lê o Loki; eles estão fora deste ADR.
+Hoje os dashboards são servidos por um Metabase auto-hospedado, escolhido no [ADR legado 0012](../legacy/adr/0012-migracao-do-power-bi-para-metabase-self-hosted.md). O dashboard `SPTrans Insights` tem 14 cards e 5 filtros, todos escritos como SQL sobre a camada refined, e um mapa ao vivo da frota, que mostrava 11.197 veículos na captura de tela documentada. O Metabase o atualiza a cada minuto.
 
 Na nova arquitetura, os dashboards leem do banco refined, que é privado da VPC.
 
