@@ -21,7 +21,7 @@ The goal is not to justify choices after the fact, but to record the reasoning a
 | [ADR-003](./003-continuous-stateless-pipelines-choreography-and-processing-EN.md) | Continuous stateless pipelines choreography and processing | Proposed |
 | [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md) | Stateful pipeline `refinedfinishedtrips` on ECS with SQS as input and output | Proposed |
 | [ADR-005](./005-gtfs-ingest-and-processing-EN.md) | GTFS ingest and processing pipelines | Proposed |
-| [ADR-006](./006-trusted-layer-storage-EN.md) | Trusted layer storage | Proposed |
+| [ADR-006](./006-trusted-layer-storage-for-the-bus-positions-EN.md) | Trusted layer storage for the bus positions | Proposed |
 | [ADR-007](./007-refined-layer-storage-EN.md) | Refined layer storage | Proposed |
 | [ADR-008](./008-visualization-EN.md) | Visualization | Proposed |
 | [ADR-009](./009-observability-EN.md) | Observability | Proposed (work in progress) |

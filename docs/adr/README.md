@@ -21,7 +21,7 @@ O objetivo não é justificar escolhas depois do fato, mas registrar o raciocín
 | [ADR-003](./003-coreografia-e-processamento-dos-pipelines-continuos-stateless.md) | Coreografia e processamento dos pipelines contínuos stateless | Proposto |
 | [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md) | Pipeline stateful `refinedfinishedtrips` no ECS com SQS na entrada e na saída | Proposto |
 | [ADR-005](./005-ingestao-e-processamento-do-gtfs.md) | Pipelines de ingestão e processamento do GTFS | Proposto |
-| [ADR-006](./006-armazenamento-da-camada-trusted.md) | Armazenamento da camada trusted | Proposto |
+| [ADR-006](./006-armazenamento-da-camada-trusted-para-as-posicoes-dos-onibus.md) | Armazenamento da camada trusted para as posições dos ônibus | Proposto |
 | [ADR-007](./007-armazenamento-da-camada-refined.md) | Armazenamento da camada refined | Proposto |
 | [ADR-008](./008-visualizacao.md) | Visualização | Proposto |
 | [ADR-009](./009-observabilidade.md) | Observabilidade | Proposto (em elaboração) |
