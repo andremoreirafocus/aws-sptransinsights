@@ -25,13 +25,68 @@ Replace the request table and Airflow Datasets with **Amazon SQS**, with one **F
 | `transformlivedata` | SNS FIFO topic, which feeds the queues of `refinedfinishedtrips` and `updatelatestpositions` |
 | `refinedfinishedtrips` | queue of `refinedtripfacts` |
 
-- **Why SQS:** only the thin Airflow wrapper is replaced, by a handler that reads the message, calls the same function and publishes the same data. It is the closest match to the producer/consumer model of Datasets.
+- **Why SQS:** only the thin Airflow wrapper is replaced, by a handler that reads the message, calls the same function and publishes an event as defined in the message contract. It is the closest match to the producer/consumer model of Datasets.
 - **Why a queue rather than an event delivered directly:** if the service that gets a direct event fails, it does not do the processing when it is back. With SQS the message stays until it is processed successfully.
 - **Why SNS only for fan-out:** each message in a queue is delivered to one consumer, and `transformed_positions_ready` has two. Elsewhere a topic would add resources and permissions with no benefit.
 - **Why the ingest service is the producer:** it retries from disk until SQS accepts the message.
 
+### Message contract
+
+Messages between pipelines are **events**, not commands: facts that already happened, published by the pipeline that produced them, which does not know who consumes them.
+
+A message carries a **reference to the data, never the data**. The component that writes the data owns its layout, so the message carries the path, and no consumer builds it from configuration.
+
+A message has an envelope, with the context, and a payload, with the reference to the data.
+
+| Envelope field | Meaning |
+|---|---|
+| `event_type` | What happened |
+| `event_version` | The version of the contract |
+| `event_id` | Identifies the message, to recognise a repeat |
+| `correlation_id` | Identifies the data chain |
+| `producer` | The service that published it, and its `execution_id` |
+| `published_at` | When it was published |
+
+| Payload field | Meaning |
+|---|---|
+| `logical_date` | The identity of the data |
+| `location` | Where the data that was written is: `s3://<bucket>/<path>/<file>` for a file, `table://<schema>/<table>` for a database table |
+
+For a table, the rows are those of the `logical_date`. Connection settings and credentials are not part of the message.
+
+Rules for `correlation_id`:
+- It is created once, by the component where the data is born, and passed on unchanged.
+- A pipeline receives it as a parameter and never derives it.
+- It is one of the parameters of the pipeline input, received in the same way however the pipeline is started.
+- It is optional, as a manual run may not have it.
+
+**Repeats and order:** a consumer may receive the same message more than once, and it is safe, as all processing is idempotent. The order is kept by the FIFO queues.
+
+Sample:
+
+```json
+{
+  "envelope": {
+    "event_type": "positions_transformed",
+    "event_version": 1,
+    "event_id": "c4b81d02-3e6a-4f97-a1d5-6f2e9b7c8a10",
+    "correlation_id": "2026-12-15T14:58:00Z",
+    "producer": {
+      "service": "transformlivedata",
+      "execution_id": "e2d6f7a9-14bc-4c83-9a5e-3b0c7d1f6e42"
+    },
+    "published_at": "2026-12-15T14:58:31Z"
+  },
+  "payload": {
+    "logical_date": "2026-12-15T14:58:00Z",
+    "location": "s3://<bucket>/<path>/<file>.parquet"
+  }
+}
+```
+
 ### Live processing
 
+- **`transformlivedata`, `updatelatestpositions` and `refinedtripfacts` run on AWS Lambda.** Their memory and time limits are a matter of sizing each function.
 - The handler receives the message, calls the pipeline, publishes the next message on success and only then lets the message be deleted.
 - **FIFO, with one message group per queue:** it keeps one run at a time and the creation order.
 
@@ -46,7 +101,7 @@ The deliverable is the trip information. A `transformlivedata` run that is not p
 - **An error that is not classified waits by default:** skipping loses positions of a trip, while waiting only delays it.
 - **No automatic limit on the wait:** moving on after some time would leave gaps in trips. An alarm on the age of the oldest message shows the blockage, and a person decides whether to fix the cause or to move the message to the dead-letter queue.
 - **The pipeline has to say whether a failure is recoverable**, so the handler can apply this rule.
-- **`updatelatestpositions`: no re-invocation.** It only shows the current state, so the next message fixes it. A failed run is reported and the message is deleted, with no redelivery and no dead-letter queue.
+- **`updatelatestpositions`: no re-invocation.** It only shows the current state, so the next message fixes it. Its handler reports a failed run and returns success, so the message is deleted, with no redelivery and no dead-letter queue.
 - **`refinedtripfacts`: limited re-invocations, then the dead-letter queue.** A lost run leaves trips without facts, and it is safe to repeat, as rows that already exist are skipped. The delay between attempts, times the number of attempts, has to be long enough to cover an outage of any AWS service the pipeline uses; otherwise the outage sends its messages to the dead-letter queue.
 - **`refinedfinishedtrips`:** the same reasoning as `updatelatestpositions` is expected, and it is covered by [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md).
 - A problem in a following layer may have a solution, by fixing the code of the pipeline that produced the data and reprocessing.
@@ -66,11 +121,10 @@ Ingest keeps working, as positions cannot be captured again, so the queue grows.
 The processing details below were worked out on `transformlivedata`.
 
 - **One AWS Step Functions state machine for the backfill of `transformlivedata`**, started by hand from the AWS console with the **window start and end timestamps** as input. The only permission needed is to start it, and the console shows the logs and the progress of each execution.
-- **The steps:** it validates the window, lists the raw files of the window in S3, and runs the same pipeline code for each file, outside the live queues, with up to **5 runs of the Lambda at the same time** (an adjustable maximum concurrency). When it finishes, it publishes an event with the window to the downstream pipelines through SQS.
+- It processes the files of the window outside the live queues, with up to **5 runs of the Lambda at the same time** (an adjustable maximum concurrency). When it finishes, it publishes an event with the window to the downstream pipelines through SQS.
 - **Why Step Functions:** it is a long batch, started by hand, that benefits from the logs and the view of each execution. Each step is the normal run of the pipeline, so there is no extra processing code to maintain.
 - **The same code and the same image:** the pipeline is a **package** that does not depend on who calls it. A single **versioned container image**, pushed once to ECR, serves the live handler and the backfill, with a different entry point that does not publish to the live topic. Reason: both always run the same code, with a single build and deployment, and rollback is applying the previous version.
-- **Cost of this simplicity:** every file repeats the work of a run, including loading `trip_details`, so it is slower per file than a task that works through many files in a loop. This is accepted, because the loop would be more code to maintain.
-- **Safe to repeat:** reprocessing a file overwrites the same output.
+- **Safe to repeat:** a backfill can be run again over the same window.
 - Data older than about 90 days may be in a colder storage class, and its backfill is a manual process that may require a restore.
 - `updatelatestpositions` needs no backfill, as it holds only the current state.
 
@@ -95,13 +149,12 @@ The backfill of `transformlivedata` starts the rebuild of the following layers t
 - **The event carries the window:** the window start and end timestamps.
 - **`transformlivedata` has no backfill queue:** it is the head of the chain and is started only by hand.
 
-#### Backfill of `refinedfinishedtrips` and `refinedtripfacts`
+#### Backfill of `refinedtripfacts`
 
-The mechanism above is initially assumed as the suggested approach for these two pipelines until a deeper analysis and review is performed.
+The mechanism above is initially assumed as the suggested approach for this pipeline until a deeper analysis and review is performed.
 
-- `refinedfinishedtrips` will be redesigned ([ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md)), so no statement is made here on how its backfill will work.
-- `refinedtripfacts` receives a logic date as input, which is fed to a SQL query, so its backfill may work the same way, or it may be better to create one that runs for a range of dates. Today it skips the rows that already exist, which a rebuild after a change in the data model has to take into account.
-- For both, this mechanism may not be the best approach, and an ECS task may be an option. It will be decided after an architectural review of these specific pipelines.
+- A rebuild of `refinedtripfacts` has to replace the facts that already exist.
+- This mechanism may not be the best approach, and an ECS task may be an option. It will be decided after an architectural review of this pipeline.
 
 ## Alternatives considered and discarded
 
@@ -139,23 +192,9 @@ The mechanism above is initially assumed as the suggested approach for these two
 - Files moved to the dead-letter queue fall out of order, and their recovery is manual.
 - SQS keeps a message for at most 14 days, including in the dead-letter queue. The raw file remains in S3.
 - Each consumer must usually finish in under 60 seconds so the queue does not build up. About 20 seconds is assumed for `transformlivedata`; not yet measured.
-- Code changes: `mark_request_as_processed` and the database connection required by the `transformlivedata` configuration go away, `update_latest_positions_table` has to move out of the DAG file, every handler must raise on failure, `pipeline_configurator` needs an AWS loader, and the image must include the shared modules and `awslambdaric`.
 
 ## Open points
 
-- Classification of the errors of `transformlivedata` into recoverable and unrecoverable, and how the pipeline signals it.
-- Number of attempts and their spacing for `refinedtripfacts`, covering an outage of any AWS service the pipeline uses.
-- Thresholds of the alarm on the age of the oldest message.
-- Duration of the `transformlivedata` run, to confirm the catch-up time, and whether several messages are processed per invocation while catching up.
-- Whether, after catching up, the consumers that only show the current state process only the newest message of a batch.
-- How failed runs that are not re-invoked are counted and alerted.
-- How to handle failures in the consumers of the following layers.
-- The message contract of the backfill: the format of the window.
-- Whether the end of the window is inclusive, and the timezone of the timestamps.
-- The backfill mechanism of `refinedfinishedtrips` and `refinedtripfacts`, to be decided after an architectural review of each pipeline; the one above is assumed meanwhile, and an ECS task is an option.
-- Reserved Lambda concurrency for the live pipelines, and the duration of a `transformlivedata` run, to confirm the time to backfill.
-- Concurrency limits of the backfill consumers.
-- How the stateful `refinedfinishedtrips` handles a period in the backfill, in [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md).
-- Whether `transformlivedata` fits in Lambda, which depends on duration and memory not yet measured.
-- Where `updatelatestpositions` and `refinedtripfacts` run, and whether the processing details apply to them.
+- How a manual run and a backfill meet the message contract, including the window events of the backfill: the format of the window, whether its end is inclusive and its timezone.
+- The backfill mechanism of `refinedtripfacts`, to be decided after an architectural review of the pipeline. The mechanism above is assumed meanwhile, and an ECS task is an option.
 - How to detect work that expires in a dead-letter queue.

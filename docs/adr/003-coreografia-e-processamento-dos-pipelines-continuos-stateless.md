@@ -25,13 +25,68 @@ Substituir a tabela de solicitações e os Airflow Datasets por **Amazon SQS**, 
 | `transformlivedata` | tópico SNS FIFO, que alimenta as filas do `refinedfinishedtrips` e do `updatelatestpositions` |
 | `refinedfinishedtrips` | fila do `refinedtripfacts` |
 
-- **Por que SQS:** basta trocar a wrapper fina do Airflow por um handler que lê a mensagem, chama a mesma função e publica o mesmo dado. É o equivalente mais próximo do modelo produtor/consumidor dos Datasets.
+- **Por que SQS:** basta trocar a wrapper fina do Airflow por um handler que lê a mensagem, chama a mesma função e publica um evento conforme definido no contrato das mensagens. É o equivalente mais próximo do modelo produtor/consumidor dos Datasets.
 - **Por que uma fila, e não um evento entregue diretamente:** se o serviço que recebe um evento direto falhar, ele não faz o processamento quando voltar. No SQS a mensagem permanece até ser processada com sucesso.
 - **Por que SNS só no fan-out:** cada mensagem de uma fila é entregue a um consumidor, e `transformed_positions_ready` tem dois. Nos demais casos um tópico acrescentaria recursos e permissões sem benefício.
 - **Por que o serviço de ingestão é o produtor:** ele retenta a partir do disco até o SQS aceitar a mensagem.
 
+### Contrato das mensagens
+
+As mensagens entre os pipelines são **eventos**, não comandos: fatos que já aconteceram, publicados pelo pipeline que os produziu, que não sabe quem os consome.
+
+Uma mensagem carrega uma **referência aos dados, nunca os dados**. O componente que grava os dados é dono do layout deles, então a mensagem carrega o caminho, e nenhum consumidor o monta a partir de configuração.
+
+Uma mensagem tem um envelope, com o contexto, e um payload, com a referência aos dados.
+
+| Campo do envelope | Significado |
+|---|---|
+| `event_type` | O que aconteceu |
+| `event_version` | A versão do contrato |
+| `event_id` | Identifica a mensagem, para reconhecer uma repetição |
+| `correlation_id` | Identifica a cadeia dos dados |
+| `producer` | O serviço que a publicou, e seu `execution_id` |
+| `published_at` | Quando foi publicada |
+
+| Campo do payload | Significado |
+|---|---|
+| `logical_date` | A identidade dos dados |
+| `location` | Onde estão os dados que foram gravados: `s3://<bucket>/<caminho>/<arquivo>` para um arquivo, `table://<schema>/<tabela>` para uma tabela de banco |
+
+Para uma tabela, as linhas são as da `logical_date`. Configurações de conexão e credenciais não fazem parte da mensagem.
+
+Regras do `correlation_id`:
+- É criado uma única vez, pelo componente onde o dado nasce, e repassado sem alteração.
+- Um pipeline o recebe como parâmetro e nunca o deriva.
+- É um dos parâmetros de entrada do pipeline, recebido da mesma forma qualquer que seja o modo de iniciá-lo.
+- É opcional, pois uma execução manual pode não tê-lo.
+
+**Repetições e ordem:** um consumidor pode receber a mesma mensagem mais de uma vez, e isso é seguro, pois todo o processamento é idempotente. A ordem é mantida pelas filas FIFO.
+
+Exemplo:
+
+```json
+{
+  "envelope": {
+    "event_type": "positions_transformed",
+    "event_version": 1,
+    "event_id": "c4b81d02-3e6a-4f97-a1d5-6f2e9b7c8a10",
+    "correlation_id": "2026-12-15T14:58:00Z",
+    "producer": {
+      "service": "transformlivedata",
+      "execution_id": "e2d6f7a9-14bc-4c83-9a5e-3b0c7d1f6e42"
+    },
+    "published_at": "2026-12-15T14:58:31Z"
+  },
+  "payload": {
+    "logical_date": "2026-12-15T14:58:00Z",
+    "location": "s3://<bucket>/<path>/<file>.parquet"
+  }
+}
+```
+
 ### Processamento ao vivo
 
+- **O `transformlivedata`, o `updatelatestpositions` e o `refinedtripfacts` rodam em AWS Lambda.** A memória e o limite de tempo são uma questão de dimensionar cada função.
 - O handler recebe a mensagem, chama o pipeline, publica a mensagem seguinte em caso de sucesso e só então permite que a mensagem seja excluída.
 - **FIFO, com um grupo de mensagens por fila:** mantém uma execução por vez e a ordem de criação.
 
@@ -46,7 +101,7 @@ A entrega é a informação das viagens. Uma execução do `transformlivedata` q
 - **Um erro não classificado espera por padrão:** pular perde posições de uma viagem, enquanto esperar apenas a atrasa.
 - **Nenhum limite automático para a espera:** seguir adiante após algum tempo deixaria lacunas nas viagens. Um alarme sobre a idade da mensagem mais antiga mostra o bloqueio, e uma pessoa decide se corrige a causa ou move a mensagem para a dead-letter queue.
 - **O pipeline precisa informar se uma falha é recuperável**, para que o handler aplique essa regra.
-- **`updatelatestpositions`: sem reinvocação.** Ele mostra apenas o estado atual, então a próxima mensagem corrige. Uma execução com falha é reportada e a mensagem é excluída, sem reentrega e sem dead-letter queue.
+- **`updatelatestpositions`: sem reinvocação.** Ele mostra apenas o estado atual, então a próxima mensagem corrige. Seu handler reporta uma execução com falha e retorna sucesso, então a mensagem é excluída, sem reentrega e sem dead-letter queue.
 - **`refinedtripfacts`: reinvocações limitadas, depois a dead-letter queue.** Uma execução perdida deixa viagens sem fatos, e repeti-la é seguro, pois as linhas que já existem são ignoradas. O intervalo entre as tentativas, vezes o número de tentativas, precisa ser longo o bastante para cobrir uma indisponibilidade de qualquer serviço da AWS que o pipeline use; caso contrário, a indisponibilidade envia suas mensagens à dead-letter queue.
 - **`refinedfinishedtrips`:** espera-se o mesmo raciocínio do `updatelatestpositions`, e ele é tratado no [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md).
 - Um problema em uma camada seguinte pode ter solução, corrigindo o código do pipeline que produziu o dado e reprocessando.
@@ -66,11 +121,10 @@ A ingestão continua funcionando, pois as posições não podem ser capturadas n
 Os detalhes de processamento abaixo foram definidos sobre o `transformlivedata`.
 
 - **Uma máquina de estados do AWS Step Functions para o backfill do `transformlivedata`**, iniciada manualmente pelo console da AWS com os **timestamps de início e fim da janela** como entrada. A única permissão necessária é iniciá-la, e o console mostra os logs e o progresso de cada execução.
-- **Os passos:** ela valida a janela, lista os arquivos raw da janela no S3 e executa o mesmo código do pipeline para cada arquivo, fora das filas ao vivo, com até **5 execuções da Lambda ao mesmo tempo** (uma concorrência máxima ajustável). Ao terminar, publica um evento com a janela para os pipelines seguintes por SQS.
+- Ela processa os arquivos da janela fora das filas ao vivo, com até **5 execuções da Lambda ao mesmo tempo** (uma concorrência máxima ajustável). Ao terminar, publica um evento com a janela para os pipelines seguintes por SQS.
 - **Por que Step Functions:** é um lote longo, iniciado manualmente, que se beneficia dos logs e da visão de cada execução. Cada passo é a execução normal do pipeline, então não há código de processamento extra para manter.
 - **O mesmo código e a mesma imagem:** o pipeline é um **pacote** que não depende de quem o chama. Uma única **imagem de container versionada**, enviada uma vez ao ECR, atende o handler ao vivo e o backfill, com um ponto de entrada diferente que não publica no tópico ao vivo. Motivo: os dois executam sempre o mesmo código, com um único build e deployment, e o rollback é aplicar a versão anterior.
-- **Custo dessa simplicidade:** cada arquivo repete o trabalho de uma execução, incluindo o carregamento da `trip_details`, então é mais lento por arquivo do que uma task que percorre vários arquivos em um loop. Isso é aceito, porque o loop seria mais código para manter.
-- **Seguro para repetir:** reprocessar um arquivo sobrescreve a mesma saída.
+- **Seguro para repetir:** um backfill pode ser executado novamente sobre a mesma janela.
 - Dados com mais de cerca de 90 dias podem ficar em uma classe de armazenamento mais fria, e seu backfill é um processo manual que pode exigir restauração.
 - O `updatelatestpositions` não precisa de backfill, pois guarda apenas o estado atual.
 
@@ -95,13 +149,12 @@ O backfill do `transformlivedata` inicia a reconstrução das camadas seguintes 
 - **O evento carrega a janela:** os timestamps de início e fim da janela.
 - **O `transformlivedata` não tem fila de backfill:** ele é o início da cadeia e é iniciado apenas manualmente.
 
-#### Backfill do `refinedfinishedtrips` e do `refinedtripfacts`
+#### Backfill do `refinedtripfacts`
 
-O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses dois pipelines até que uma análise e revisão mais profundas sejam feitas.
+O mecanismo acima é assumido inicialmente como a abordagem sugerida para esse pipeline até que uma análise e revisão mais profundas sejam feitas.
 
-- O `refinedfinishedtrips` será redesenhado ([ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md)), então nenhuma afirmação é feita aqui sobre como seu backfill funcionará.
-- O `refinedtripfacts` recebe uma data lógica como entrada, que alimenta uma consulta SQL, então seu backfill pode funcionar da mesma forma, ou pode ser melhor criar um que execute para um intervalo de datas. Hoje ele ignora as linhas que já existem, o que uma reconstrução após uma mudança no modelo de dados precisa levar em conta.
-- Para ambos, esse mecanismo pode não ser a melhor abordagem, e uma task ECS pode ser uma opção. Isso será decidido após uma revisão arquitetural desses pipelines específicos.
+- Uma reconstrução do `refinedtripfacts` precisa substituir os fatos que já existem.
+- Esse mecanismo pode não ser a melhor abordagem, e uma task ECS pode ser uma opção. Isso será decidido após uma revisão arquitetural desse pipeline.
 
 ## Alternativas consideradas e descartadas
 
@@ -139,23 +192,9 @@ O mecanismo acima é assumido inicialmente como a abordagem sugerida para esses 
 - Os arquivos enviados à dead-letter queue ficam fora de ordem, e sua recuperação é manual.
 - O SQS retém uma mensagem por no máximo 14 dias, inclusive na dead-letter queue. O arquivo raw permanece no S3.
 - Cada consumidor precisa, em regra, terminar em menos de 60 segundos para não acumular fila. Assumem-se cerca de 20 segundos para o `transformlivedata`; ainda não medido.
-- Mudanças de código: `mark_request_as_processed` e a conexão de banco exigida pela configuração do `transformlivedata` deixam de existir, `update_latest_positions_table` precisa sair do arquivo da DAG, todo handler precisa lançar exceção em caso de falha, o `pipeline_configurator` precisa de um carregador para a AWS, e a imagem precisa incluir os módulos compartilhados e o `awslambdaric`.
 
 ## Pontos em aberto
 
-- Classificação dos erros do `transformlivedata` em recuperáveis e irrecuperáveis, e como o pipeline a sinaliza.
-- Número de tentativas e o espaçamento entre elas para o `refinedtripfacts`, cobrindo uma indisponibilidade de qualquer serviço da AWS que o pipeline use.
-- Limites do alarme sobre a idade da mensagem mais antiga.
-- Duração da execução do `transformlivedata`, para confirmar o tempo de recuperação do atraso, e se várias mensagens são processadas por invocação durante a recuperação.
-- Se, após recuperar o atraso, os consumidores que mostram apenas o estado atual processam somente a mensagem mais nova de um lote.
-- Como as execuções com falha que não são reinvocadas são contadas e alertadas.
-- Como tratar falhas nos consumidores das camadas seguintes.
-- O contrato das mensagens do backfill: o formato da janela.
-- Se o fim da janela é inclusivo, e o fuso horário dos timestamps.
-- O mecanismo de backfill do `refinedfinishedtrips` e do `refinedtripfacts`, a ser decidido após uma revisão arquitetural de cada pipeline; o acima é assumido nesse meio tempo, e uma task ECS é uma opção.
-- Concorrência de Lambda reservada para os pipelines ao vivo, e a duração de uma execução do `transformlivedata`, para confirmar o tempo do backfill.
-- Limites de concorrência dos consumidores do backfill.
-- Como o `refinedfinishedtrips`, stateful, trata um período no backfill, no [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md).
-- Se o `transformlivedata` cabe em Lambda, o que depende de duração e memória ainda não medidas.
-- Onde serão executados o `updatelatestpositions` e o `refinedtripfacts`, e se os detalhes de processamento valem para eles.
+- Como uma execução manual e um backfill atendem ao contrato das mensagens, incluindo os eventos de janela do backfill: o formato da janela, se seu fim é inclusivo e seu fuso horário.
+- O mecanismo de backfill do `refinedtripfacts`, a ser decidido após uma revisão arquitetural do pipeline. O mecanismo acima é assumido nesse meio tempo, e uma task ECS é uma opção.
 - Como detectar trabalho que expire em uma dead-letter queue.
