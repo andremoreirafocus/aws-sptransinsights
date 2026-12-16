@@ -20,7 +20,7 @@ O particionamento por hora acelera as leituras de uma janela de horas, que o `re
 
 Manter as posições da camada trusted como **arquivos Parquet** no Amazon S3, um arquivo por snapshot, particionados por dia com a partição de hora descartada, e executar uma **compactação diária dos dias cujos arquivos têm todos mais de 2 dias** em um arquivo Parquet por dia. Sem formato de tabela e sem catálogo.
 
-A compactação grava primeiro o arquivo compactado, verifica que ele contém o mesmo número de registros que os arquivos que substitui, e só então os exclui.
+A compactação não pode perder nenhum registro.
 
 Motivos:
 
@@ -37,7 +37,7 @@ O schema das posições é o contrato mantido em configuração: a suíte de exp
 
 - **Apenas mudanças aditivas são feitas no próprio local.** Uma nova coluna é anulável e acrescentada ao final. Os leitores leem por nome de coluna, então os arquivos gravados antes da mudança retornam NULL para a nova coluna.
 - **Mudanças que quebram compatibilidade não são feitas no próprio local.** Remover ou renomear uma coluna, ou mudar seu tipo, é feito reconstruindo os dias afetados a partir da camada raw.
-- **Schemas mistos são esperados.** Arquivos gravados antes e depois de uma mudança coexistem, e a compactação os lê por nome e grava um arquivo com todas as colunas.
+- **Schemas mistos são esperados.** Arquivos gravados antes e depois de uma mudança coexistem, e um arquivo compactado contém todas as colunas deles.
 
 Por que apenas mudanças aditivas: sem um formato de tabela, nada nos arquivos registra uma mudança de schema, então as mudanças feitas no próprio local ficam limitadas às que mantêm os arquivos antigos legíveis.
 
@@ -69,7 +69,7 @@ Por que a partir de uma data: sem um formato de tabela, mudar o particionamento 
 - Um backfill de um dia compactado precisa de tratamento próprio, pois os arquivos originais não existem mais.
 - **Limitação:** gravações concorrentes nos mesmos arquivos não são suportadas. O S3 não tem bloqueio para gravadores concorrentes, e o último a gravar prevalece. Um backfill e a compactação não devem trabalhar nos dados do mesmo dia ao mesmo tempo, e um formato de tabela teria fornecido esse controle.
 - Os últimos 2 dias permanecem como 1.440 arquivos pequenos cada.
-- O gravador particiona apenas por dia, e os leitores em tempo real encontram os arquivos pelo nome: o `updatelatestpositions` o mais recente, e o `refinedfinishedtrips` os arquivos de sua janela, em vez de usar a partição de hora. O efeito no tempo de leitura não foi medido.
+- O gravador particiona apenas por dia, e os leitores em tempo real não podem mais contar com uma partição de hora. O efeito no tempo de leitura não foi medido.
 - Após uma mudança de layout, os dias já gravados mantêm o layout anterior até expirarem ou serem reconstruídos a partir da camada raw, então um leitor de dias antigos precisa conhecer o layout de cada período.
 - Uma mudança de schema que quebra compatibilidade significa reconstruir os dias afetados a partir da camada raw.
 - Custo estimado em `us-east-1`: cerca de US$ 0,54 por mês, US$ 0,22 pelas gravações e US$ 0,32 pela compactação, sem incluir o armazenamento (cálculos abaixo).
@@ -116,10 +116,6 @@ A retenção não está definida, e o tamanho após a compactação não foi est
 ## Pontos em aberto
 
 - Como um backfill trata dias compactados, a definir durante a implementação.
-- Se o arquivo compactado é ordenado, por tempo ou por veículo, e quão bem o DuckDB poda com essa ordenação.
-- Como os leitores em tempo real encontram os arquivos de uma janela sem a partição de hora, e seu tempo de leitura, a ser medido.
-- Onde a compactação executa, uma task ECS agendada ou uma Lambda, e seu tamanho e duração, a serem medidos.
-- O caminho e o layout do arquivo compactado.
 - Retenção da camada trusted das posições, e se os dias mais antigos passam para uma classe de armazenamento mais fria.
 - Armazenamento dos dados em quarentena.
 

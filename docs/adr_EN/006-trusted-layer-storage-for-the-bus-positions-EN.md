@@ -20,7 +20,7 @@ The partitioning by hour speeds up the reads of a window of hours, which `refine
 
 Keep the positions of the trusted layer as **Parquet files** on Amazon S3, one file per snapshot, partitioned by day with the hour partition dropped, and run a **daily compaction of the days whose files are all older than 2 days** into one Parquet file per day. No table format and no catalog.
 
-The compaction writes the compacted file first, checks that it holds the same number of records as the files it replaces, and only then deletes them.
+The compaction must not lose any record.
 
 Reasons:
 
@@ -37,7 +37,7 @@ The schema of the positions is the contract kept in configuration: the expectati
 
 - **Only additive changes are made in place.** A new column is nullable and appended. Readers read by column name, so files written before the change give NULL for the new column.
 - **Breaking changes are not made in place.** Removing or renaming a column, or changing its type, is done by rebuilding the affected days from the raw layer.
-- **Mixed schemas are expected.** Files written before and after a change coexist, and the compaction reads them by name and writes one file with all the columns.
+- **Mixed schemas are expected.** Files written before and after a change coexist, and a compacted file holds all their columns.
 
 Why only additive changes: without a table format, nothing in the files tracks a schema change, so the changes made in place are limited to those that keep the old files readable.
 
@@ -69,7 +69,7 @@ Why from a date: without a table format, changing the partitioning does not rewr
 - A backfill of a compacted day needs its own handling, as the original files no longer exist.
 - **Limitation:** concurrent writes to the same files are not supported. S3 has no locking for concurrent writers, and the last writer wins. A backfill and the compaction must not work on the data for the same day at the same time, and a table format would have provided this control.
 - The last 2 days stay as 1,440 small files each.
-- The writer partitions by day only, and the real-time readers find the files by name: `updatelatestpositions` the newest one, and `refinedfinishedtrips` the files of its window, instead of using the hour partition. The effect on read time has not been measured.
+- The writer partitions by day only, and the real-time readers can no longer rely on an hour partition. The effect on read time has not been measured.
 - After a layout change, the days already written keep the previous layout until they expire or are rebuilt from the raw layer, so a reader of old days has to know the layout of each period.
 - A breaking schema change means rebuilding the affected days from the raw layer.
 - Estimated cost in `us-east-1`: about US$ 0.54 a month, US$ 0.22 for the writes and US$ 0.32 for the compaction, storage not included (calculations below).
@@ -116,10 +116,6 @@ The retention is not defined, and the size after compaction was not estimated, s
 ## Open points
 
 - How a backfill handles compacted days, to be settled during implementation.
-- Whether the compacted file is sorted, by time or by vehicle, and how well DuckDB prunes with that order.
-- How the real-time readers find the files of a window without the hour partition, and its read time, to be measured.
-- Where the compaction runs, a scheduled ECS task or a Lambda, and its size and duration, to be measured.
-- The path and the layout of the compacted file.
 - Retention of the trusted layer for the positions, and whether older days move to a colder storage class.
 - Storage of the quarantined data.
 
