@@ -66,7 +66,7 @@ Por que a partir de uma data: sem um formato de tabela, mudar o particionamento 
 
 **Negativo / Tradeoffs:**
 - Um job de compactação diário para agendar e monitorar.
-- Reprocessar um snapshot de um dia que já foi compactado não pode sobrescrever seu arquivo, pois ele não existe mais. É preciso substituir o arquivo compactado daquele dia.
+- Um backfill de um dia compactado precisa de tratamento próprio, pois os arquivos originais não existem mais.
 - **Limitação:** gravações concorrentes nos mesmos arquivos não são suportadas. O S3 não tem bloqueio para gravadores concorrentes, e o último a gravar prevalece. Um backfill e a compactação não devem trabalhar nos dados do mesmo dia ao mesmo tempo, e um formato de tabela teria fornecido esse controle.
 - Os últimos 2 dias permanecem como 1.440 arquivos pequenos cada.
 - O gravador particiona apenas por dia, e os leitores em tempo real encontram os arquivos pelo nome: o `updatelatestpositions` o mais recente, e o `refinedfinishedtrips` os arquivos de sua janela, em vez de usar a partição de hora. O efeito no tempo de leitura não foi medido.
@@ -115,7 +115,7 @@ A retenção não está definida, e o tamanho após a compactação não foi est
 
 ## Pontos em aberto
 
-- Como um backfill de um dia que já foi compactado substitui seus snapshots.
+- Como um backfill trata dias compactados, a definir durante a implementação.
 - Se o arquivo compactado é ordenado, por tempo ou por veículo, e quão bem o DuckDB poda com essa ordenação.
 - Como os leitores em tempo real encontram os arquivos de uma janela sem a partição de hora, e seu tempo de leitura, a ser medido.
 - Onde a compactação executa, uma task ECS agendada ou uma Lambda, e seu tamanho e duração, a serem medidos.

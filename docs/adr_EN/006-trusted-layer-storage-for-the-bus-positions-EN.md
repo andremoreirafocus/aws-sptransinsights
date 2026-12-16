@@ -66,7 +66,7 @@ Why from a date: without a table format, changing the partitioning does not rewr
 
 **Negative / Tradeoffs:**
 - A daily compaction job to schedule and monitor.
-- Reprocessing a snapshot of a day that was already compacted cannot overwrite its file, as the file no longer exists. It has to replace the compacted file of that day.
+- A backfill of a compacted day needs its own handling, as the original files no longer exist.
 - **Limitation:** concurrent writes to the same files are not supported. S3 has no locking for concurrent writers, and the last writer wins. A backfill and the compaction must not work on the data for the same day at the same time, and a table format would have provided this control.
 - The last 2 days stay as 1,440 small files each.
 - The writer partitions by day only, and the real-time readers find the files by name: `updatelatestpositions` the newest one, and `refinedfinishedtrips` the files of its window, instead of using the hour partition. The effect on read time has not been measured.
@@ -115,7 +115,7 @@ The retention is not defined, and the size after compaction was not estimated, s
 
 ## Open points
 
-- How a backfill of a day that was already compacted replaces its snapshots.
+- How a backfill handles compacted days, to be settled during implementation.
 - Whether the compacted file is sorted, by time or by vehicle, and how well DuckDB prunes with that order.
 - How the real-time readers find the files of a window without the hour partition, and its read time, to be measured.
 - Where the compaction runs, a scheduled ECS task or a Lambda, and its size and duration, to be measured.
