@@ -87,7 +87,7 @@ A tabela é um único objeto, reescrito inteiro a cada execução, então um lei
 ## Alternativas consideradas e descartadas
 
 - **Uma fila SQS por etapa:** teríamos que construir a orquestração e o histórico.
-- **MWAA provisionado:** cerca de US$ 350 por mês para um lote diário.
+- **MWAA provisionado:** custo, para um lote diário.
 - **MWAA Serverless:** custaria pouco para um lote diário, mas exige reescrever a DAG em YAML, e suas tarefas Python, segundo fontes consultadas, não acessam endpoints externos como o download da SPTrans. Não verificado na documentação da AWS.
 - **Manter arquivos Parquet substituídos a cada execução:** os registros antigos se perdem.
 - **Apache Iceberg para a `trip_details`:** atualização de registros por meio de um catálogo, que passa a ser uma dependência de execução dos pipelines que leem a tabela, para uma tabela de cerca de 50 KiB.
