@@ -3,7 +3,7 @@
 **Data:** 2026-12-09  
 **Status:** Proposto (em elaboração)
 
-> **Em elaboração:** as decisões abaixo são propostas com seus tradeoffs, a serem discutidas uma por vez. Os pontos ainda não discutidos estão nos pontos em aberto. Duas opções são apresentadas para alarmes, dashboards e entrega de alertas: a **opção A, a solução CloudWatch**, e a **opção B, a solução Managed Grafana**. A seção de comparação ajuda a escolher entre elas.
+> **Em elaboração:** as decisões abaixo são propostas com seus tradeoffs, a serem discutidas uma por vez. Os pontos ainda não discutidos estão nos pontos em aberto. Duas opções foram comparadas para alarmes, dashboards e entrega de alertas: a **opção A, a solução CloudWatch**, e a **opção B, a solução Managed Grafana**. A opção A foi escolhida.
 
 ## Contexto
 
@@ -24,18 +24,22 @@ Hoje a observabilidade é uma pilha de **Grafana, Loki, Promtail e Alertmanager*
 - As regras de alerta cobrem 5 dos 7 componentes: o `gtfs` e o `refinedsynctripdetails` têm dashboards e nenhum alerta.
 - O serviço de ingestão não tem alerta para a ausência de execuções, embora uma captura perdida não possa ser recuperada.
 - O Loki não tem retenção configurada.
+- O alerta de falha do `transformlivedata` lista eventos que seu código não emite, e os que ele emite disparam apenas em resultados ruins, não em exceções.
+- O status de qualidade de uma execução, `PASS`, `WARN` ou `FAIL`, é escrito no relatório e nos logs, e nada alerta sobre ele.
+- O backlog de requisições aguardando processamento não é monitorado.
 
 **Requisitos**
-- Nenhuma perda de funcionalidade na migração.
+- Resiliência e simplicidade do projeto, que pesam mais do que manter todas as funcionalidades de hoje.
 - Um serviço gerenciado.
 - Uma reescrita mínima dos pipelines.
+- Os dashboards operacionais são para os engenheiros e o pessoal de plantão da plataforma, que entram na conta da AWS.
 - A nova arquitetura cria sinais que não existiam, como a idade da mensagem mais antiga de uma fila, a profundidade de uma dead-letter queue e execuções de workflow com falha, e eles precisam ser monitorados.
 
 ## Decisão
 
 ### Logs
 
-Manter o contrato de log e a biblioteca de logger sem mudanças. Todo componente grava suas linhas JSON no stdout, e o **Amazon CloudWatch Logs** as coleta. Dois campos opcionais são acrescentados para a nova arquitetura: o identificador da mensagem e sua contagem de recebimentos.
+Manter o contrato de log, estendido apenas por dois campos opcionais para a nova arquitetura: o identificador da mensagem e sua contagem de recebimentos. Todo componente grava suas linhas JSON no stdout, e o **Amazon CloudWatch Logs** as coleta.
 
 Tradeoffs:
 - O serviço deixa de escolher seus próprios labels: a unidade de seleção passa a ser o log group de cada componente.
@@ -47,12 +51,41 @@ Esta decisão é comum às duas opções. O custo dos logs é calculado em sua p
 
 ### Sinais para os alarmes
 
-Obter as métricas dos alarmes com **metric filters sobre os logs**, declarados no Terraform, cerca de 20 métricas para as 16 regras. A AWS documenta a extração de um valor de um campo JSON e um valor padrão.
+Obter as métricas dos alarmes a partir do **formato de métricas embutidas**: a linha de log carrega a declaração da métrica, e o CloudWatch cria a métrica quando a linha chega. Somente os números de que os alarmes precisam são publicados, cerca de 20 para as 16 regras.
+
+Requisitos:
+- Os pipelines publicam seus números por nome, valor e uma unidade neutra, e nunca conhecem o formato que a plataforma usa para transformá-los em métricas. Somente o logger conhece esse formato, de modo que uma mudança de plataforma muda o logger e não os pipelines.
+- Os números são declarados em um mapeamento, mantido fora do código do logger, que lista para cada evento o caminho do valor, o nome da métrica, sua unidade e, quando a métrica deve alarmar, o alarme com seu limite e sua severidade.
+
+Condição: esta decisão só vale se as métricas puderem ser produzidas sem alterar as chamadas de log existentes. A forma recomendada é um adaptador no logger que lê o mapeamento. Se isso não puder ser feito, o custo da migração muda, e a decisão precisa ser revista.
 
 Tradeoffs:
-- Nenhuma mudança nos pipelines.
-- Os caminhos dos campos usados pelos alarmes tornam-se um contrato que precisa ser mantido estável e testado.
-- Um metric filter emite um ponto de dados apenas quando um evento corresponde, então as regras de ausência dependem de como o alarme trata dados ausentes.
+- Os alarmes leem métricas em vez de varrer os logs.
+- Um teste pode verificar cada caminho do mapeamento contra um evento real, de modo que um campo renomeado é detectado antes da entrega.
+- O logger é um módulo compartilhado, então sua mudança alcança todos os pipelines.
+- Alguns números, como a taxa de aceitação, não estão nos eventos hoje e precisam ser adicionados.
+- Uma métrica só é publicada quando seu evento é registrado, então as regras de ausência continuam dependendo de como o alarme trata dados ausentes.
+- Mudar para outra plataforma substitui o adaptador e deixa os pipelines como estão.
+
+### Fontes dos alarmes
+
+Nenhum componente orquestra os pipelines, então nada sabe por si só se uma execução aconteceu. Os alarmes tomam, portanto, seus sinais de duas fontes:
+- **A falha e o silêncio de um componente** são detectados a partir dos sinais que a AWS publica sobre ele, como os erros de uma função, execuções de workflow com falha, a idade da mensagem mais antiga de uma fila, a profundidade de uma dead-letter queue e a ausência de invocações. Eles não dependem de o código relatar a própria falha.
+- **A qualidade dos dados** é detectada a partir dos números que os pipelines publicam, porque somente o pipeline conhece suas taxas de aceitação e de perda. Um relatório de qualidade que termina como `FAIL` gera um alerta imediato, e um `WARN` que se repete gera um alerta de degradação sustentada.
+
+Um componente que trata a própria falha e informa sucesso à plataforma também publica um evento para essa falha, porque a plataforma não consegue vê-la.
+
+### Lembretes
+
+Um alarme que continua em disparo é notificado novamente a intervalos regulares, porque um pipeline que roda a cada minuto acumula trabalho enquanto estiver parado, e uma notificação perdida para a ingestão significa posições que não podem ser recuperadas. O CloudWatch notifica apenas quando um alarme muda de estado, então uma pequena função agendada envia, a cada intervalo, **uma notificação-resumo** que lista todos os alarmes ainda em disparo, para o mesmo tópico dos alertas originais. Um resumo, e não uma mensagem por alarme, evita que uma única falha que dispara vários alarmes produza vários e-mails. O intervalo é um ponto em aberto.
+
+### Monitoramento do alerta
+
+A função de lembretes publica uma métrica de batimento cada vez que roda, e um alarme dispara quando o batimento está ausente por mais tempo que o esperado. Esse alarme é um alarme nativo, então não depende da função que ele vigia. O mesmo tratamento de dados ausentes é o que detecta o silêncio de um componente que deixa de escrever métricas.
+
+### Governança dos alarmes
+
+Cada pipeline tem um mapeamento de suas métricas, mantida como configuração, e toda métrica que deve alarmar o diz nela. Três consumidores leem o mesmo mapeamento: o logger, para publicar as métricas; o provisionamento da infraestrutura, para criar os alarmes; e uma automação, para verificar que os alarmes existem. A automação compara as métricas declaradas para alarmar, e os componentes que existem, com os alarmes que existem, e reporta cada lacuna: um alarme declarado que está ausente, um alarme que vigia uma métrica que não está declarada, e um componente sem seus alarmes de falha e de silêncio. O mapeamento é, portanto, o único lugar onde se pode ler quais métricas existem e quais delas alarmam.
 
 ### Dashboards
 
@@ -68,7 +101,7 @@ Tradeoffs:
 Enviar os alarmes para **tópicos de notificação por severidade**, com assinaturas de e-mail. A mudança de estado de um alarme substitui a notificação de resolução.
 
 Tradeoffs:
-- A repetição da notificação a cada 30 minutos ou 12 horas é perdida, a menos que uma pequena função agendada seja construída.
+- A repetição da notificação não é nativa dos alarmes, e é fornecida por uma função agendada que envia um resumo dos alarmes ainda em disparo.
 - O agrupamento e a deduplicação do Alertmanager são substituídos apenas em parte, por alarmes compostos.
 - O assunto `[CRITICAL][service] nome` é mantido apenas em parte, pelo nome do alarme.
 
@@ -84,10 +117,10 @@ Os relatórios de qualidade e o lineage permanecem no armazenamento de metadados
 
 | Funcionalidade de hoje | Substituição | Lacuna |
 |---|---|---|
-| Regras de falha e de limite | Metric filters e alarmes | Nenhuma |
-| Regra de razão, a taxa de aceitação | Metric math sobre duas métricas de filtro | Nenhuma |
+| Regras de falha e de limite | Métricas do formato de métricas embutidas, e alarmes | Nenhuma |
+| Regra de razão, a taxa de aceitação | A taxa de aceitação é publicada como uma métrica | Nenhuma |
 | Regras de ausência | Alarme que trata dados ausentes como violação | A verificar |
-| Repetição das notificações | Nenhuma nos alarmes | Perdida, a menos que uma função seja construída |
+| Repetição das notificações | Uma função agendada envia um resumo dos alarmes ainda em disparo | Não nativa, fornecida por uma função |
 | Agrupamento e deduplicação | Alarmes compostos | Parcial |
 | Assunto com severidade e serviço | Nome do alarme | Parcial |
 | Atualização de 30 s | Opções de atualização dos dashboards | Menor, a verificar |
@@ -98,13 +131,13 @@ Os relatórios de qualidade e o lineage permanecem no armazenamento de metadados
 ### Consequências da opção A
 
 **Positivo:**
-- Os pipelines e o contrato de log não mudam.
-- Os alarmes, os metric filters e os dashboards são código, versionado no Terraform.
+- Os pipelines mantêm suas chamadas de log, e o logger ganha um adaptador que publica as métricas.
+- Os alarmes e os dashboards são código, versionado no Terraform.
 - Nada para operar: sem Loki, sem Promtail, sem Alertmanager.
 - A cobertura de alertas cresce, pois os novos alarmes cobrem as lacunas encontradas na pilha de hoje.
 
 **Negativo / Tradeoffs:**
-- A perda da repetição, o agrupamento parcial e o assunto parcial na entrega dos alertas.
+- A repetição não é nativa, então uma função é construída, e o agrupamento e o assunto são parciais na entrega dos alertas.
 - Os 75 painéis e as 16 regras precisam ser reescritos.
 - Os dashboards são menos flexíveis que os do Grafana.
 
@@ -114,7 +147,7 @@ Mês de 30 dias. As franquias gratuitas são compartilhadas e não são desconta
 
 | Item | Cálculo | US$ por mês |
 |---|---|---|
-| Métricas customizadas dos metric filters | 20 x US$ 0,30 | 6,00 |
+| Métricas customizadas do formato de métricas embutidas | 20 x US$ 0,30 | 6,00 |
 | Alarmes | 30 x US$ 0,10 | 3,00 |
 | Dashboards | 7 x US$ 3,00 | 21,00 |
 | Consultas do Logs Insights dos dashboards | 7 dashboards x 8 consultas x 1,6 MB x 60 atualizações por hora x 1 hora por dia x 30 dias = 161 GB x US$ 0,005 | 0,81 |
@@ -122,6 +155,8 @@ Mês de 30 dias. As franquias gratuitas são compartilhadas e não são desconta
 | **Total da opção A** | | **30,81** |
 
 Com os logs, comuns às duas opções, o total é de **US$ 31,91 por mês**.
+
+A função de lembretes, seu agendamento e o alarme de batimento não estão na estimativa.
 
 ## Opção B: solução Managed Grafana
 
@@ -181,7 +216,7 @@ Os relatórios de qualidade e o lineage permanecem no armazenamento de metadados
 ### Motivos pelos quais o Managed Grafana poderia ser melhor
 
 - **Ele fecha as lacunas da entrega de alertas da opção A:** intervalo de repetição, agrupamento e roteamento aninhado por severidade são o que o Alertmanager faz hoje, e a AWS os documenta para as notification policies da versão 12.
-- **Ele remove a camada de metric filters:** as regras consultam os logs diretamente, então não há métricas customizadas nem filtros para declarar e manter. Os caminhos dos campos continuam sendo um contrato.
+- **Ele remove as métricas e o adaptador:** as regras consultam os logs diretamente, então não há métricas customizadas nem mudança no logger. Os caminhos dos campos continuam sendo um contrato.
 - **Ele mantém a apresentação dos dashboards:** é a ferramenta de hoje, então os 75 painéis não são redesenhados, apenas suas consultas são reescritas, com painéis mais ricos e atualização de 30 s.
 - **Um só lugar para dashboards e alertas:** a mesma ferramenta mostra os logs e as métricas dos outros serviços, pela fonte de dados do CloudWatch.
 - **Um custo menor na estimativa:** as licenças de poucos operadores custam menos que os dashboards além dos gratuitos.
@@ -226,15 +261,22 @@ Com os logs, comuns às duas opções, o total é de **US$ 14,30 ou US$ 24,30 po
 
 | | Opção A: solução CloudWatch | Opção B: solução Managed Grafana |
 |---|---|---|
-| Camadas entre os logs e o alerta | Metric filters, métricas e alarmes | A regra consulta os logs diretamente |
+| Camadas entre os logs e o alerta | Métricas publicadas pelo logger, e alarmes | A regra consulta os logs diretamente |
 | Métricas customizadas | Cerca de 20 | Nenhuma |
-| Repetição das notificações | Perdida, a menos que uma função seja construída | Intervalo de repetição das políticas, 4 horas por padrão, na versão 12 |
+| Mudança no código | Um adaptador no logger compartilhado e alguns números acrescentados aos eventos | Nenhuma |
+| Repetição das notificações | Uma função agendada que envia um resumo | Intervalo de repetição das políticas, 4 horas por padrão, na versão 12 |
 | Agrupamento e deduplicação | Parcial, com alarmes compostos | Agrupamento das políticas, na versão 12 |
 | Assunto da notificação | Parcial, pelo nome do alarme | Templates; não documentado para o contact point do SNS |
+| Silenciar durante manutenção | Mute rules de alarmes: únicas ou recorrentes, até 100 alarmes por regra; os alarmes continuam sendo avaliados, e as ações silenciadas são disparadas de novo ao final se o alarme ainda estiver em disparo | Silences por label e mute timings nas notification policies |
+| Ver o que está em disparo agora | A lista de alarmes filtrada por estado | A visão das regras de alerta e de suas instâncias |
+| Regras em um só lugar | Um alarme para cada métrica, declarado com ela na declaração das métricas | Uma regra que consulta os logs |
 | Dashboards | Menos flexíveis, atualização mais grossa | Painéis mais ricos, atualização de 30 s |
 | Retrabalho dos dashboards | Redesenhados como widgets, com novas consultas | Mesmos tipos de painel, novas consultas |
 | Como código | Recursos nativos do Terraform | Terraform com o provider do Grafana e um token de curta duração |
-| Acesso | Permissões da AWS | Um workspace com uma licença por usuário e um método de login |
+| Login dos visualizadores | Credenciais da AWS com permissões do CloudWatch | IAM Identity Center ou um provedor SAML, no workspace |
+| O que um visualizador alcança | O que as permissões da AWS permitem, então a política precisa ser mantida restrita; limitá-la a um dashboard não foi verificado | Somente o workspace, com os papéis Admin, Editor e Viewer e permissões por dashboard e por pasta |
+| Custo por visualizador | Nenhum | Uma licença por usuário |
+| Compartilhamento fora da equipe | Até cinco pessoas por e-mail para cada dashboard, single sign-on para todos os dashboards, ou um link público | Snapshots públicos com as consultas removidas; acesso anônimo não confirmado |
 | Domínio de falha dos alertas | Alarmes nativos sobre métricas | Avaliação no workspace, sobre o serviço de consulta |
 | Limites | Não verificados | 100 regras por workspace e intervalos de tempo relativos fixos |
 | Custo sem os logs, na estimativa | US$ 30,81 por mês | US$ 13,20 ou US$ 23,20 por mês |
@@ -242,13 +284,32 @@ Com os logs, comuns às duas opções, o total é de **US$ 14,30 ou US$ 24,30 po
 | O que precisa ser verificado | Dados ausentes como violação, opções de atualização | O assunto da notificação do SNS, o intervalo de avaliação, o significado da cota de 100 |
 
 Como a comparação se lê:
-- A opção A é a mais nativa: tudo é um recurso da AWS com permissões da AWS, e nada é acrescentado para operar, mas ela perde a repetição e parte do agrupamento e do assunto dos alertas, e seus dashboards custam por dashboard.
+- A opção A é a mais nativa: tudo é um recurso da AWS com permissões da AWS, e nada é acrescentado para operar, mas ela não tem repetição nativa e tem apenas parte do agrupamento e do assunto dos alertas, e seus dashboards custam por dashboard. Desde fevereiro de 2026 ela tem mute rules de alarmes, que lhe dão um equivalente do silenciamento da opção B.
+- No acesso, a opção A é a mais forte para o público dos dashboards operacionais, que já entra na conta da AWS: a opção B acrescentaria uma licença por pessoa, um método de login e a atribuição de papéis, sem benefício para esse público.
 - A opção B mantém a entrega de alertas de hoje e a aparência dos dashboards, e custa menos na estimativa, mas acrescenta um workspace, uma licença por usuário, um login e um token para o provisionamento, e suas regras de alerta dependem de uma consulta a cada avaliação.
 - A estimativa dos dashboards, nas duas opções, se apoia em premissas ainda não medidas, e as franquias gratuitas do CloudWatch não são descontadas.
 
+## Decisão entre as opções
+
+A opção A, a solução CloudWatch, é a escolhida. Os critérios de maior peso são resiliência e simplicidade: o menor número de partes para operar, e alertas decididos pela própria AWS sem depender de um workspace nem de consultas aos logs.
+
+O que se ganha:
+- Nenhum serviço extra para operar: nenhum workspace, licença, método de login ou token, somente uma pequena função agendada.
+- Os alertas são alarmes sobre métricas avaliados pela AWS, independentes de um workspace.
+- O público já entra na conta da AWS.
+- Os alarmes e os dashboards são recursos nativos do Terraform.
+- Os alarmes leem métricas e não varrem os logs.
+
+O que se perde, em comparação com a opção B:
+- O agrupamento das notificações é parcial, com alarmes compostos.
+- O assunto da notificação é parcial, pelo nome do alarme.
+- Os painéis dos dashboards são menos flexíveis, e as opções de atualização estão a verificar.
+- A repetição das notificações não é nativa, então uma pequena função agendada precisa ser construída.
+- O custo mensal é maior na estimativa.
+- O logger compartilhado muda, com um adaptador e um mapeamento das métricas.
+
 ## Alternativas consideradas e descartadas
 
-- **Métricas emitidas no formato de métricas embutidas a cada evento:** a AWS o documenta como um formato JSON com um objeto `_aws`, com até 100 definições de métrica por evento. Mudaria o logger, e transformaria os 80 campos numéricos em métricas customizadas.
 - **Loki, Promtail e Grafana operados por nós:** contra a preferência por serviços gerenciados, e os logs dos serviços de computação gerenciados não podem ser coletados do Docker.
 
 ## Requisitos para a estimativa
@@ -263,7 +324,7 @@ Os valores abaixo são uma estimativa. Estes são os dados que ela exige, a sere
 | Volume de log por execução, `gtfs` | cerca de 41 KB | Logs locais, 4 execuções |
 | Execuções por mês dos pipelines contínuos | 44.640, uma por minuto | Assumido |
 | Volume de log, ingestão e pipelines stateful | não repetido | Estimado em seus próprios ADRs |
-| Métricas dos metric filters, opção A | cerca de 20 | Contagem das 16 regras e dos novos alarmes |
+| Métricas do formato de métricas embutidas, opção A | cerca de 20 | Contagem das 16 regras e dos novos alarmes |
 | Alarmes, opção A | 30: cerca de 20 das regras, mais 10 novos | Contagem das regras; os novos são assumidos |
 | Regras de alerta, opção B | 30, avaliadas a cada minuto | A mesma contagem dos alarmes |
 | Dashboards | 7 | Contagem dos dashboards |
@@ -290,23 +351,21 @@ Os custos de cada opção estão em suas próprias seções.
 
 ## Pontos em aberto
 
-- Se a repetição das notificações é aceita como perda, ou se uma função agendada é construída.
-- A ferramenta dos dashboards operacionais: dashboards do CloudWatch, como proposto, ou o Managed Grafana.
+- O intervalo da notificação-resumo, e se ele difere por severidade: hoje os alertas críticos se repetem a cada 30 minutos e os avisos a cada 12 horas.
 - Os limites dos novos alarmes.
-- Se os novos alarmes são aceitos.
 - A observabilidade do ambiente de desenvolvimento local, que hoje roda em Docker.
 - Como um alarme trata a ausência de dados, e como o assunto da notificação é construído. Ambos a verificar na documentação da AWS.
 - O formato dos logs de cada serviço de computação, para que as linhas JSON não sejam encapsuladas.
-- Testes de contrato para os caminhos dos campos usados pelos alarmes e pelos dashboards.
 - As opções de atualização dos dashboards.
 - Quem recebe as notificações, e a retenção dos logs.
-- Os alertas para o `gtfs` e o `refinedsynctripdetails`.
 - Os dois campos opcionais acrescentados ao contrato, o identificador da mensagem e a contagem de recebimentos.
 - Opção B: o uso da versão 12 do Grafana no workspace, as unidades do intervalo de repetição, o assunto da notificação do SNS, o intervalo de avaliação de um minuto e o significado da cota de 100 regras.
 - Opção B: a regra de razão, pois a documentação mostra comparações com expressões Math e não uma divisão.
-- Silenciar alertas, por exemplo durante manutenção, e ver os alertas em disparo no momento: o Alertmanager faz isso hoje, e se cada opção oferece um equivalente está a verificar.
+- Silenciar alertas, por exemplo durante manutenção, e ver os alertas em disparo no momento: o Alertmanager faz isso hoje, e as duas opções oferecem um equivalente, mostrado na comparação; os detalhes de cada uma estão a verificar.
+- O histórico de mudanças das regras de alerta em cada opção, e por quanto tempo o CloudWatch guarda o histórico dos estados de um alarme: o único valor encontrado, 14 dias, vem de fontes mais antigas, e nada foi encontrado para o Grafana.
 - Alertas que carregam uma explicação de seu impacto, como as regras de hoje: se isso é mantido em cada opção.
 - Visibilidade da orquestração, que os logs do Airflow davam, como saber se as execuções foram disparadas e como terminaram: o que a fornece na nova arquitetura.
+- As permissões somente de leitura do pessoal de plantão para os dashboards, para que vê-los não dê mais acesso do que o trabalho exige.
 - Opção B: como os usuários entram no workspace, e quem é editor ou viewer.
 - Opção B: a criação do token de service account no pipeline do Terraform.
 
@@ -328,3 +387,12 @@ Os custos de cada opção estão em suas próprias seções.
 - [Regras de alerta gerenciadas pelo Grafana, versão 12 (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/v12-alerting-configure-grafanamanaged.html)
 - [Service accounts no Amazon Managed Grafana (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/v10-service-accounts.html)
 - [Provider do Grafana para o Terraform](https://registry.terraform.io/providers/grafana/grafana/latest/docs)
+- [Mute rules de alarmes do Amazon CloudWatch (AWS)](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-mute-rules.html)
+- [Anúncio das mute rules de alarmes do Amazon CloudWatch (AWS)](https://aws.amazon.com/about-aws/whats-new/2026/02/amazon-cloudwatch-alarm-muting-rules)
+- [Silences do Amazon Managed Grafana, versão 12 (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/v12-alerting-silences.html)
+- [DescribeAlarmHistory do Amazon CloudWatch (AWS)](https://docs.aws.amazon.com/goto/WebAPI/monitoring/DescribeAlarmHistory)
+- [Compartilhamento de dashboards do CloudWatch (AWS)](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-dashboard-sharing.html)
+- [Papéis de usuário do Amazon Managed Grafana (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/Grafana-user-roles.html)
+- [Autenticação SAML no Amazon Managed Grafana (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/authentication-in-AMG-SAML.html)
+- [Permissões de dashboards e pastas do Amazon Managed Grafana (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/dashboard-and-folder-permissions.html)
+- [Compartilhamento de um dashboard no Amazon Managed Grafana (AWS)](https://docs.aws.amazon.com/grafana/latest/userguide/share-a-dashboard.html)
