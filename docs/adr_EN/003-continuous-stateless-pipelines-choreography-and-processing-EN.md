@@ -62,6 +62,8 @@ Rules for `correlation_id`:
 
 **Repeats and order:** a consumer may receive the same message more than once, and it is safe, as all processing is idempotent. The order is kept by the FIFO queues.
 
+**Manual runs and backfill** use the same message contract, and a backfill event carries the window in its payload.
+
 Sample:
 
 ```json
@@ -92,7 +94,7 @@ Sample:
 
 ### Failures and re-invocation
 
-Today the retries are defined in Airflow, not in the pipelines: `orchestratetransform` triggers a failed `transformlivedata` run again, `refinedtripfacts` has 3 task retries, and `updatelatestpositions` and `refinedfinishedtrips` have none. Each DAG also allows one run at a time. In the new architecture nothing does this unless it is designed, so the policy is defined per pipeline.
+Today the retries are defined in Airflow, not in the pipelines: `orchestratetransform` triggers a failed `transformlivedata` run again, `refinedtripfacts` has 3 task retries, and `updatelatestpositions` has none. Each DAG also allows one run at a time. In the new architecture nothing does this unless it is designed, so the policy is defined per pipeline.
 
 The deliverable is the trip information. A `transformlivedata` run that is not processed leaves a gap in the positions that make up a trip, and the raw position exists, otherwise ingest would not have sent the message. What decides is whether the error is recoverable, not how many times it was tried.
 
@@ -103,7 +105,6 @@ The deliverable is the trip information. A `transformlivedata` run that is not p
 - **The pipeline has to say whether a failure is recoverable**, so the handler can apply this rule.
 - **`updatelatestpositions`: no re-invocation.** It only shows the current state, so the next message fixes it. Its handler reports a failed run and returns success, so the message is deleted, with no redelivery and no dead-letter queue.
 - **`refinedtripfacts`: limited re-invocations, then the dead-letter queue.** A lost run leaves trips without facts, and it is safe to repeat, as rows that already exist are skipped. The delay between attempts, times the number of attempts, has to be long enough to cover an outage of any AWS service the pipeline uses; otherwise the outage sends its messages to the dead-letter queue.
-- **`refinedfinishedtrips`:** the same reasoning as `updatelatestpositions` is expected, and it is covered by [ADR-004](./004-stateful-pipeline-refinedfinishedtrips-EN.md).
 - A problem in a following layer may have a solution, by fixing the code of the pipeline that produced the data and reprocessing.
 
 #### While `transformlivedata` waits
@@ -151,10 +152,8 @@ The backfill of `transformlivedata` starts the rebuild of the following layers t
 
 #### Backfill of `refinedtripfacts`
 
-The mechanism above is initially assumed as the suggested approach for this pipeline until a deeper analysis and review is performed.
-
+- The backfill of the stage before drives the backfill of `refinedtripfacts`.
 - A rebuild of `refinedtripfacts` has to replace the facts that already exist.
-- This mechanism may not be the best approach, and an ECS task may be an option. It will be decided after an architectural review of this pipeline.
 
 ## Alternatives considered and discarded
 
@@ -192,9 +191,3 @@ The mechanism above is initially assumed as the suggested approach for this pipe
 - Files moved to the dead-letter queue fall out of order, and their recovery is manual.
 - SQS keeps a message for at most 14 days, including in the dead-letter queue. The raw file remains in S3.
 - Each consumer must usually finish in under 60 seconds so the queue does not build up. About 20 seconds is assumed for `transformlivedata`; not yet measured.
-
-## Open points
-
-- How a manual run and a backfill meet the message contract, including the window events of the backfill: the format of the window, whether its end is inclusive and its timezone.
-- The backfill mechanism of `refinedtripfacts`, to be decided after an architectural review of the pipeline. The mechanism above is assumed meanwhile, and an ECS task is an option.
-- How to detect work that expires in a dead-letter queue.

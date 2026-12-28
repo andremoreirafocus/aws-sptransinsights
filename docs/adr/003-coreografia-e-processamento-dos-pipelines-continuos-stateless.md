@@ -62,6 +62,8 @@ Regras do `correlation_id`:
 
 **Repetições e ordem:** um consumidor pode receber a mesma mensagem mais de uma vez, e isso é seguro, pois todo o processamento é idempotente. A ordem é mantida pelas filas FIFO.
 
+**Execuções manuais e backfill** usam o mesmo contrato das mensagens, e um evento de backfill carrega a janela em seu payload.
+
 Exemplo:
 
 ```json
@@ -92,7 +94,7 @@ Exemplo:
 
 ### Falhas e reinvocação
 
-Hoje as retentativas são definidas no Airflow, não nos pipelines: o `orchestratetransform` dispara novamente uma execução com falha do `transformlivedata`, o `refinedtripfacts` tem 3 retentativas de task, e o `updatelatestpositions` e o `refinedfinishedtrips` não têm nenhuma. Cada DAG também permite uma execução por vez. Na nova arquitetura nada disso acontece a menos que seja projetado, então a política é definida por pipeline.
+Hoje as retentativas são definidas no Airflow, não nos pipelines: o `orchestratetransform` dispara novamente uma execução com falha do `transformlivedata`, o `refinedtripfacts` tem 3 retentativas de task, e o `updatelatestpositions` não tem nenhuma. Cada DAG também permite uma execução por vez. Na nova arquitetura nada disso acontece a menos que seja projetado, então a política é definida por pipeline.
 
 A entrega é a informação das viagens. Uma execução do `transformlivedata` que não é processada deixa uma lacuna nas posições que compõem uma viagem, e a posição raw existe, caso contrário a ingestão não teria enviado a mensagem. O que decide é se o erro é recuperável, não quantas vezes foi tentado.
 
@@ -103,7 +105,6 @@ A entrega é a informação das viagens. Uma execução do `transformlivedata` q
 - **O pipeline precisa informar se uma falha é recuperável**, para que o handler aplique essa regra.
 - **`updatelatestpositions`: sem reinvocação.** Ele mostra apenas o estado atual, então a próxima mensagem corrige. Seu handler reporta uma execução com falha e retorna sucesso, então a mensagem é excluída, sem reentrega e sem dead-letter queue.
 - **`refinedtripfacts`: reinvocações limitadas, depois a dead-letter queue.** Uma execução perdida deixa viagens sem fatos, e repeti-la é seguro, pois as linhas que já existem são ignoradas. O intervalo entre as tentativas, vezes o número de tentativas, precisa ser longo o bastante para cobrir uma indisponibilidade de qualquer serviço da AWS que o pipeline use; caso contrário, a indisponibilidade envia suas mensagens à dead-letter queue.
-- **`refinedfinishedtrips`:** espera-se o mesmo raciocínio do `updatelatestpositions`, e ele é tratado no [ADR-004](./004-pipeline-stateful-refinedfinishedtrips.md).
 - Um problema em uma camada seguinte pode ter solução, corrigindo o código do pipeline que produziu o dado e reprocessando.
 
 #### Enquanto o `transformlivedata` espera
@@ -151,10 +152,8 @@ O backfill do `transformlivedata` inicia a reconstrução das camadas seguintes 
 
 #### Backfill do `refinedtripfacts`
 
-O mecanismo acima é assumido inicialmente como a abordagem sugerida para esse pipeline até que uma análise e revisão mais profundas sejam feitas.
-
+- O backfill do estágio anterior conduz o backfill do `refinedtripfacts`.
 - Uma reconstrução do `refinedtripfacts` precisa substituir os fatos que já existem.
-- Esse mecanismo pode não ser a melhor abordagem, e uma task ECS pode ser uma opção. Isso será decidido após uma revisão arquitetural desse pipeline.
 
 ## Alternativas consideradas e descartadas
 
@@ -192,9 +191,3 @@ O mecanismo acima é assumido inicialmente como a abordagem sugerida para esse p
 - Os arquivos enviados à dead-letter queue ficam fora de ordem, e sua recuperação é manual.
 - O SQS retém uma mensagem por no máximo 14 dias, inclusive na dead-letter queue. O arquivo raw permanece no S3.
 - Cada consumidor precisa, em regra, terminar em menos de 60 segundos para não acumular fila. Assumem-se cerca de 20 segundos para o `transformlivedata`; ainda não medido.
-
-## Pontos em aberto
-
-- Como uma execução manual e um backfill atendem ao contrato das mensagens, incluindo os eventos de janela do backfill: o formato da janela, se seu fim é inclusivo e seu fuso horário.
-- O mecanismo de backfill do `refinedtripfacts`, a ser decidido após uma revisão arquitetural do pipeline. O mecanismo acima é assumido nesse meio tempo, e uma task ECS é uma opção.
-- Como detectar trabalho que expire em uma dead-letter queue.
