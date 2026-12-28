@@ -107,6 +107,8 @@ A entrega é a informação das viagens. Uma execução do `transformlivedata` q
 - **`refinedtripfacts`: reinvocações limitadas, depois a dead-letter queue.** Uma execução perdida deixa viagens sem fatos, e repeti-la é seguro, pois as linhas que já existem são ignoradas. O intervalo entre as tentativas, vezes o número de tentativas, precisa ser longo o bastante para cobrir uma indisponibilidade de qualquer serviço da AWS que o pipeline use; caso contrário, a indisponibilidade envia suas mensagens à dead-letter queue.
 - Um problema em uma camada seguinte pode ter solução, corrigindo o código do pipeline que produziu o dado e reprocessando.
 
+A coreografia não tem um orquestrador que registre cada execução, então um snapshot que foi salvo e nunca processado precisa ser detectado pelo monitoramento.
+
 #### Enquanto o `transformlivedata` espera
 
 A ingestão continua funcionando, pois as posições não podem ser capturadas novamente, então a fila cresce. Os arquivos raw são a fonte da verdade, e a fila guarda apenas notificações. As mensagens são drenadas uma por vez: com uma execução de cerca de 20 segundos (assumido, não medido) e uma mensagem chegando por minuto, a fila drena 2 mensagens por minuto, então recuperar o atraso leva cerca de metade da duração da indisponibilidade.

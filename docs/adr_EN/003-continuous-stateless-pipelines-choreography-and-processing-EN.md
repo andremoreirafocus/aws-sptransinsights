@@ -107,6 +107,8 @@ The deliverable is the trip information. A `transformlivedata` run that is not p
 - **`refinedtripfacts`: limited re-invocations, then the dead-letter queue.** A lost run leaves trips without facts, and it is safe to repeat, as rows that already exist are skipped. The delay between attempts, times the number of attempts, has to be long enough to cover an outage of any AWS service the pipeline uses; otherwise the outage sends its messages to the dead-letter queue.
 - A problem in a following layer may have a solution, by fixing the code of the pipeline that produced the data and reprocessing.
 
+Choreography has no orchestrator that records each run, so a snapshot that was saved and never processed has to be detected by monitoring.
+
 #### While `transformlivedata` waits
 
 Ingest keeps working, as positions cannot be captured again, so the queue grows. The raw files are the source of truth, and the queue only holds notifications. The messages are drained one at a time: with a run of about 20 seconds (assumed, not measured) and one message arriving per minute, the queue drains 2 messages a minute, so catching up takes about half the duration of the outage.
