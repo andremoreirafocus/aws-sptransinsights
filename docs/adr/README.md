@@ -25,3 +25,4 @@ O objetivo não é justificar escolhas depois do fato, mas registrar o raciocín
 | [ADR-007](./007-armazenamento-da-camada-refined.md) | Armazenamento da camada refined | Proposto |
 | [ADR-008](./008-visualizacao.md) | Visualização | Proposto |
 | [ADR-009](./009-observabilidade.md) | Observabilidade | Proposto |
+| [ADR-010](./010-ambientes-e-implantacao.md) | Ambientes e implantação | Proposto |
