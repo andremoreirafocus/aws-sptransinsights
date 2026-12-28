@@ -1,7 +1,7 @@
 # ADR-009: Observability
 
 **Date:** 2026-12-09  
-**Status:** Proposed (work in progress)
+**Status:** Proposed
 
 > **Work in progress:** the decisions below are proposals with their trade-offs, to be discussed one at a time. The points not yet discussed are in the open points. Two options were compared for alarms, dashboards and alert delivery: **option A, the CloudWatch solution**, and **option B, the Managed Grafana solution**. Option A was chosen.
 
@@ -75,6 +75,8 @@ No component orchestrates the pipelines, so nothing knows by itself whether a ru
 
 A component that handles its own failure and reports success to the platform also publishes an event for that failure, because the platform cannot see it.
 
+A snapshot can be saved and never processed without any component failing or going silent, and no orchestrator records that its run is missing. To handle this limitation, **processing anomalies** will be signalled by an alarm when, over a period, the snapshots processed fall short of the snapshots saved by more than a tolerance for the processing delay. The alarm does not establish that a snapshot was lost, so a person has to check. It adds no component.
+
 ### Reminders
 
 An alarm that stays firing is notified again at regular intervals, because a pipeline that runs every minute builds up work for as long as it is down, and a missed notification for the ingest means positions that cannot be recovered. CloudWatch notifies only when an alarm changes state, so a small scheduled function sends, at each interval, **one summary notification** that lists every alarm still firing, to the same topic as the original alerts. One summary, and not one message per alarm, keeps a single failure that fires several alarms from producing several emails. The interval is an open point.
@@ -107,7 +109,7 @@ Trade-offs:
 
 ### New alarms
 
-Add the alarms that follow from the new architecture: absence of executions of the ingest service, age of the oldest message in the queues, depth of the dead-letter queues and failed workflow executions. The thresholds are open points.
+Add the alarms that follow from the new architecture: absence of executions of the ingest service, age of the oldest message in the queues, depth of the dead-letter queues, failed workflow executions and processing behind the snapshots saved. The thresholds are open points.
 
 ### What stays
 
@@ -364,7 +366,6 @@ The costs of each option are in their own sections.
 - Silencing alerts, for example during maintenance, and seeing the alerts currently firing: provided by Alertmanager today, and both options offer an equivalent, shown in the comparison; the details of each are to be verified.
 - The history of changes to the alert rules in each option, and how long CloudWatch keeps the history of the states of an alarm: the only figure found, 14 days, comes from older sources, and nothing was found for Grafana.
 - Alerts that carry an explanation of their impact, as the rules of today do: whether it is kept in each option.
-- Visibility of orchestration, which the Airflow logs gave, such as whether runs were triggered and how they ended: what provides it in the new architecture.
 - The read-only permissions of the on-call people for the dashboards, so that viewing them does not give more access than the work requires.
 - Option B: how users sign in to the workspace, and who is an editor or a viewer.
 - Option B: the creation of the service account token in the pipeline of Terraform.

@@ -24,4 +24,4 @@ The goal is not to justify choices after the fact, but to record the reasoning a
 | [ADR-006](./006-trusted-layer-storage-for-the-bus-positions-EN.md) | Trusted layer storage for the bus positions | Proposed |
 | [ADR-007](./007-refined-layer-storage-EN.md) | Refined layer storage | Proposed |
 | [ADR-008](./008-visualization-EN.md) | Visualization | Proposed |
-| [ADR-009](./009-observability-EN.md) | Observability | Proposed (work in progress) |
+| [ADR-009](./009-observability-EN.md) | Observability | Proposed |

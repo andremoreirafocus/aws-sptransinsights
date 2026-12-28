@@ -1,7 +1,7 @@
 # ADR-009: Observabilidade
 
 **Data:** 2026-12-09  
-**Status:** Proposto (em elaboração)
+**Status:** Proposto
 
 > **Em elaboração:** as decisões abaixo são propostas com seus tradeoffs, a serem discutidas uma por vez. Os pontos ainda não discutidos estão nos pontos em aberto. Duas opções foram comparadas para alarmes, dashboards e entrega de alertas: a **opção A, a solução CloudWatch**, e a **opção B, a solução Managed Grafana**. A opção A foi escolhida.
 
@@ -75,6 +75,8 @@ Nenhum componente orquestra os pipelines, então nada sabe por si só se uma exe
 
 Um componente que trata a própria falha e informa sucesso à plataforma também publica um evento para essa falha, porque a plataforma não consegue vê-la.
 
+Um snapshot pode ser salvo e nunca processado sem que nenhum componente falhe ou fique em silêncio, e nenhum orquestrador registra que a sua execução está faltando. Para lidar com essa limitação, **anomalias de processamento** serão sinalizadas por um alarme quando, em um período, os snapshots processados ficarem abaixo dos snapshots salvos por mais do que uma tolerância para o atraso do processamento. O alarme não estabelece que um snapshot foi perdido, portanto uma pessoa precisa verificar. Ele não acrescenta nenhum componente.
+
 ### Lembretes
 
 Um alarme que continua em disparo é notificado novamente a intervalos regulares, porque um pipeline que roda a cada minuto acumula trabalho enquanto estiver parado, e uma notificação perdida para a ingestão significa posições que não podem ser recuperadas. O CloudWatch notifica apenas quando um alarme muda de estado, então uma pequena função agendada envia, a cada intervalo, **uma notificação-resumo** que lista todos os alarmes ainda em disparo, para o mesmo tópico dos alertas originais. Um resumo, e não uma mensagem por alarme, evita que uma única falha que dispara vários alarmes produza vários e-mails. O intervalo é um ponto em aberto.
@@ -107,7 +109,7 @@ Tradeoffs:
 
 ### Novos alarmes
 
-Acrescentar os alarmes que decorrem da nova arquitetura: ausência de execuções do serviço de ingestão, idade da mensagem mais antiga nas filas, profundidade das dead-letter queues e execuções de workflow com falha. Os limites são pontos em aberto.
+Acrescentar os alarmes que decorrem da nova arquitetura: ausência de execuções do serviço de ingestão, idade da mensagem mais antiga nas filas, profundidade das dead-letter queues, execuções de workflow com falha e processamento atrasado em relação aos snapshots salvos. Os limites são pontos em aberto.
 
 ### O que permanece
 
@@ -364,7 +366,6 @@ Os custos de cada opção estão em suas próprias seções.
 - Silenciar alertas, por exemplo durante manutenção, e ver os alertas em disparo no momento: o Alertmanager faz isso hoje, e as duas opções oferecem um equivalente, mostrado na comparação; os detalhes de cada uma estão a verificar.
 - O histórico de mudanças das regras de alerta em cada opção, e por quanto tempo o CloudWatch guarda o histórico dos estados de um alarme: o único valor encontrado, 14 dias, vem de fontes mais antigas, e nada foi encontrado para o Grafana.
 - Alertas que carregam uma explicação de seu impacto, como as regras de hoje: se isso é mantido em cada opção.
-- Visibilidade da orquestração, que os logs do Airflow davam, como saber se as execuções foram disparadas e como terminaram: o que a fornece na nova arquitetura.
 - As permissões somente de leitura do pessoal de plantão para os dashboards, para que vê-los não dê mais acesso do que o trabalho exige.
 - Opção B: como os usuários entram no workspace, e quem é editor ou viewer.
 - Opção B: a criação do token de service account no pipeline do Terraform.
