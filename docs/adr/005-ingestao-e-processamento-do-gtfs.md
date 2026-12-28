@@ -38,6 +38,7 @@ A `trip_details` mantém seu histórico com **SCD Tipo 2**, em Parquet, e **nenh
 - **Por que SCD Tipo 2:** hoje cada execução substitui os dados anteriores. Manter os registros antigos preserva o histórico, necessário para consultar viagens passadas com os dados válidos na época e para o backfill processar posições antigas com esses dados.
 - **Por que nenhuma linha é excluída:** ainda pode haver ônibus operando em uma linha depois que ela sai do feed, e as consultas históricas precisam encontrar as linhas de viagens passadas.
 - **Por que Parquet:** a `trip_details` é pequena, cerca de 50 KiB, então reescrevê-la inteira a cada execução não custa nada, e a tabela não precisa de catálogo nem de um motor de tabelas para atualizar registros.
+- Um leitor do `trip_details` obtém o arquivo inteiro em uma única requisição. O S3 então garante que ele receba a tabela anterior ou a nova, também enquanto a tabela está sendo substituída, portanto nenhum formato de tabela ACID é necessário. Há um único escritor, e escritas concorrentes não são suportadas.
 
 ### Implementação recomendada
 
@@ -90,7 +91,7 @@ A tabela é um único objeto, reescrito inteiro a cada execução, então um lei
 - **MWAA provisionado:** custo, para um lote diário.
 - **MWAA Serverless:** custaria pouco para um lote diário, mas exige reescrever a DAG em YAML, e suas tarefas Python, segundo fontes consultadas, não acessam endpoints externos como o download da SPTrans. Não verificado na documentação da AWS.
 - **Manter arquivos Parquet substituídos a cada execução:** os registros antigos se perdem.
-- **Apache Iceberg para a `trip_details`:** atualização de registros por meio de um catálogo, que passa a ser uma dependência de execução dos pipelines que leem a tabela, para uma tabela de cerca de 50 KiB.
+- **Apache Iceberg para a `trip_details`:** acrescentaria um catálogo do qual todo pipeline que lê a tabela dependeria, para uma tabela de cerca de 50 KiB. O que ele ofereceria não é necessário aqui: atualização de linhas, pois a tabela é reescrita inteira; histórico, pois o SCD Type 2 o mantém nas linhas; e transações ACID, pois há um único escritor e um leitor obtém o arquivo inteiro em uma única requisição. Sua vantagem restante, a evolução de schema, contaria pouco em uma tabela que é reescrita inteira. Ele também traria manutenção de tabela, como remover snapshots antigos e executar compactações, e todo escritor e leitor teria de trabalhar por meio do Iceberg. Uma vantagem tão pequena não paga esses custos.
 - **Excluir as linhas que saem do feed:** ainda pode haver ônibus operando nelas, e as consultas históricas precisam delas.
 
 ## Consequências

@@ -38,6 +38,7 @@ The `gtfs` pipeline writes two layers:
 - **Why SCD Type 2:** today each run replaces the previous data. Keeping the old records preserves the history, which is needed to query past trips with the data valid at the time, and for backfill to process old positions with that data.
 - **Why no line is deleted:** buses can still be running a line after it leaves the feed, and the history searches have to find the lines of past trips.
 - **Why Parquet:** `trip_details` is small, about 50 KiB, so rewriting it whole on each run costs nothing, and the table needs neither a catalog nor a table engine to update rows.
+- A reader of `trip_details` gets the whole file in one request. S3 then guarantees that it receives either the previous table or the new one, also while the table is being replaced, so no ACID table format is needed. There is a single writer, and concurrent writes are not supported.
 
 ### Recommended implementation
 
@@ -90,7 +91,7 @@ The table is one object, rewritten whole on each run, so a reader sees the previ
 - **Provisioned MWAA:** cost, for a daily batch.
 - **MWAA Serverless:** it would cost little for a daily batch, but requires rewriting the DAG in YAML, and its Python tasks, according to the sources consulted, cannot reach external endpoints such as the SPTrans download. Not verified against AWS documentation.
 - **Keeping Parquet files replaced on each run:** the old records are lost.
-- **Apache Iceberg for `trip_details`:** row updates through a catalog, which becomes a runtime dependency of the pipelines that read the table, for a table of about 50 KiB.
+- **Apache Iceberg for `trip_details`:** it would add a catalog that every pipeline reading the table depends on, for a table of about 50 KiB. What it would offer is not needed here: row updates, as the table is rewritten whole; history, as SCD Type 2 keeps it in the rows; and ACID transactions, as there is a single writer and a reader gets the whole file in one request. Its remaining advantage, schema evolution, would count for little in a table that is rewritten whole. It would also bring table upkeep, such as removing old snapshots and running compactions, and every writer and reader would have to work through Iceberg. An advantage this small does not pay for those costs.
 - **Deleting the lines that leave the feed:** buses can still be running them, and the history searches need them.
 
 ## Consequences
